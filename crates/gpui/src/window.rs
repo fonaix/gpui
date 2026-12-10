@@ -657,6 +657,19 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    /// Input policy of the native overlay scope which created this hitbox.
+    pub native_overlay_input: Option<NativeOverlayInput>,
+}
+
+/// Input policy for content presented above native child windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeOverlayInput {
+    /// Only interactive hitboxes receive pointer input.
+    Region,
+    /// Visual content (for example tooltips and drag previews) passes input through.
+    Passive,
+    /// The entire client area blocks input to native children.
+    Modal,
 }
 
 impl Hitbox {
@@ -837,6 +850,7 @@ impl std::ops::Deref for ElementIdStack {
 pub(crate) struct DeferredDraw {
     current_view: EntityId,
     priority: usize,
+    native_overlay_input: NativeOverlayInput,
     parent_node: DispatchNodeId,
     element_id_stack: ElementIdStack,
     text_style_stack: Vec<TextStyleRefinement>,
@@ -4157,6 +4171,42 @@ impl Window {
         outcome
     }
 
+    /// Enable composition above native child windows. The caller must surface
+    /// failure before creating a child which could cover application overlays.
+    pub fn set_native_child_surface_mode(&mut self, enabled: bool) -> anyhow::Result<()> {
+        self.platform_window
+            .set_native_child_surface_mode(enabled)?;
+        if self.native_child_surface_mode != enabled {
+            self.native_child_surface_mode = enabled;
+            self.refresh();
+        }
+        Ok(())
+    }
+
+    /// Observe an original outside press before its normal target handles it.
+    /// The callback must not replay or consume the input.
+    pub fn on_native_overlay_outside_mouse_down(
+        &mut self,
+        callback: impl FnMut(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) {
+        self.native_overlay_outside_down = Some(Box::new(callback));
+    }
+
+    /// Record layout hitboxes and paint operations for the same element tree
+    /// on the native overlay surface, preserving dispatch and focus ownership.
+    pub fn with_native_overlay<R>(
+        &mut self,
+        input: NativeOverlayInput,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous_input = self.native_overlay_input.replace(input);
+        let previous_paint = self.next_frame.scene.set_native_overlay(true);
+        let result = f(self);
+        self.next_frame.scene.set_native_overlay(previous_paint);
+        self.native_overlay_input = previous_input;
+        result
+    }
+
     /// Presents the most recently drawn frame if it hasn't been presented yet.
     #[cfg(all(test, feature = "profiler"))]
     pub fn present_if_needed(&mut self) {
@@ -4270,7 +4320,13 @@ impl Window {
                 .as_mut()
                 .unwrap()
                 .stretch_auto_size_to_fill(prompt_layout_id, root_size, scale_factor);
-            element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
+            self.with_native_overlay(NativeOverlayInput::Modal, |window| {
+                window.insert_hitbox(
+                    Bounds::new(Point::default(), root_size),
+                    HitboxBehavior::Normal,
+                );
+                element.prepaint_as_root(Point::default(), root_size.into(), window, cx);
+            });
             prompt_element = Some(element);
             self.prompt = Some(prompt);
         } else if let Some(element) = cx.prepaint_drag_preview(self) {
@@ -4296,11 +4352,17 @@ impl Window {
         self.paint_deferred_draws(0..overlay_deferred_start, cx);
 
         if let Some(mut prompt_element) = prompt_element {
-            prompt_element.paint(self, cx);
+            self.with_native_overlay(NativeOverlayInput::Modal, |window| {
+                prompt_element.paint(window, cx)
+            });
         } else if let Some(mut drag_element) = active_drag_element {
-            drag_element.paint(self, cx);
+            self.with_native_overlay(NativeOverlayInput::Passive, |window| {
+                drag_element.paint(window, cx)
+            });
         } else if let Some(mut tooltip_element) = tooltip_element {
-            tooltip_element.paint(self, cx);
+            self.with_native_overlay(NativeOverlayInput::Passive, |window| {
+                tooltip_element.paint(window, cx)
+            });
         }
         self.paint_deferred_draws(
             overlay_deferred_start..self.rendered_frame.active_deferred_draws.len(),
@@ -4397,8 +4459,10 @@ impl Window {
                 continue;
             }
 
-            self.with_absolute_element_offset(tooltip_bounds.origin, |window| {
-                element.prepaint(window, cx)
+            self.with_native_overlay(NativeOverlayInput::Passive, |window| {
+                window.with_absolute_element_offset(tooltip_bounds.origin, |window| {
+                    element.prepaint(window, cx)
+                })
             });
 
             self.tooltip_bounds = Some(TooltipBounds {
@@ -4457,7 +4521,7 @@ impl Window {
                     let layout_start = self.text_system.layout_index();
                     let record_id = self.rendered_frame.records.begin_standalone_prepaint();
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-                        self.with_rendered_view(current_view, |window| {
+                        window.with_rendered_view(current_view, |window| {
                             window.with_rem_size(Some(rem_size), |window| {
                                 window.with_absolute_element_offset(absolute_offset, |window| {
                                     window.with_content_mask(content_mask, |window| {
@@ -5128,6 +5192,9 @@ impl Window {
         let parent_node = self.rendered_frame.dispatch_tree.active_node_id().unwrap();
         let draw_id = self.rendered_frame.deferred_draws.insert(DeferredDraw {
             current_view: self.current_view(),
+            native_overlay_input: self
+                .native_overlay_input
+                .unwrap_or(NativeOverlayInput::Region),
             parent_node,
             element_id_stack: self.element_id_stack.clone(),
             text_style_stack: self.text_style_stack.clone(),
@@ -6201,11 +6268,25 @@ impl Window {
         let content_mask = self.content_mask();
         let id = self.next_hitbox_id;
         self.next_hitbox_id = self.next_hitbox_id.next();
+        // Regional layers use viewport-sized shells for positioning only.
+        // Only an explicit Modal scope owns input over the whole viewport.
+        let bounds = if self.native_child_surface_mode
+            && self.native_overlay_input == Some(NativeOverlayInput::Region)
+            && bounds.origin.x <= Pixels::ZERO
+            && bounds.origin.y <= Pixels::ZERO
+            && bounds.size.width >= self.viewport_size.width
+            && bounds.size.height >= self.viewport_size.height
+        {
+            Bounds::default()
+        } else {
+            bounds
+        };
         let hitbox = Hitbox {
             id,
             bounds,
             content_mask,
             behavior,
+            native_overlay_input: self.native_overlay_input,
         };
         self.rendered_frame
             .records
@@ -6964,6 +7045,23 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+        if self.native_child_surface_mode
+            && let Some(event) = event.downcast_ref::<MouseDownEvent>()
+        {
+            let inside = self.rendered_frame.hitboxes.iter().any(|hitbox| {
+                matches!(
+                    hitbox.native_overlay_input,
+                    Some(NativeOverlayInput::Region | NativeOverlayInput::Modal)
+                ) && hitbox
+                    .bounds
+                    .intersect(&hitbox.content_mask.bounds)
+                    .contains(&event.position)
+            });
+            if !inside && let Some(mut callback) = self.native_overlay_outside_down.take() {
+                callback(event, self, cx);
+                self.native_overlay_outside_down = Some(callback);
+            }
+        }
         self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -13824,5 +13922,118 @@ mod inspector_tests {
             assert_eq!(window.rendered_frame.inspector_hitboxes.capacity(), 0);
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
+    }
+}
+
+#[cfg(test)]
+mod native_overlay_tests {
+    use crate::window::HitboxId;
+    use crate::{
+        Bounds, ContentMask, DispatchPhase, Empty, Hitbox, HitboxBehavior, MouseDownEvent,
+        NativeOverlayInput, Point, TestAppContext, point, px, size,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    #[gpui::test]
+    fn native_overlay_regions_tooltip_passthrough_and_modal_blocking(cx: &mut TestAppContext) {
+        let handle = cx.add_window(|_, _| Empty);
+        handle
+            .update(cx, |_, window, _| {
+                let viewport = Bounds::new(Point::default(), window.viewport_size());
+                let menu = Bounds::new(point(px(20.), px(20.)), size(px(80.), px(60.)));
+                let hitbox = |id, bounds, input| Hitbox {
+                    id: HitboxId(id),
+                    bounds,
+                    content_mask: ContentMask { bounds: viewport },
+                    behavior: HitboxBehavior::BlockMouse,
+                    native_overlay_input: input,
+                };
+                window.rendered_frame.hitboxes = vec![
+                    hitbox(1, viewport, None),
+                    hitbox(2, menu, Some(NativeOverlayInput::Region)),
+                    hitbox(3, viewport, Some(NativeOverlayInput::Passive)),
+                ];
+                assert_eq!(
+                    window
+                        .rendered_frame
+                        .hit_test(point(px(30.), px(30.)))
+                        .ids
+                        .as_slice(),
+                    &[HitboxId(2)]
+                );
+                assert_eq!(
+                    window
+                        .rendered_frame
+                        .hit_test(point(px(150.), px(150.)))
+                        .ids
+                        .as_slice(),
+                    &[HitboxId(1)]
+                );
+                window.rendered_frame.hitboxes.push(hitbox(
+                    4,
+                    viewport,
+                    Some(NativeOverlayInput::Modal),
+                ));
+                assert_eq!(
+                    window
+                        .rendered_frame
+                        .hit_test(point(px(150.), px(150.)))
+                        .ids
+                        .as_slice(),
+                    &[HitboxId(4)]
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn native_overlay_outside_press_closes_first_and_original_dispatch_runs_once(
+        cx: &mut TestAppContext,
+    ) {
+        let handle = cx.add_window(|_, _| Empty);
+        let order = Rc::new(Cell::new(0));
+        handle
+            .update(cx, |_, window, cx| {
+                window.native_child_surface_mode = true;
+                let closed = order.clone();
+                window.on_native_overlay_outside_mouse_down(move |_, _, _| {
+                    assert_eq!(closed.get(), 0);
+                    closed.set(1);
+                });
+                let clicked = order.clone();
+                window.rendered_frame.mouse_listeners.push(Some(Box::new(
+                    move |_, phase, _, _| {
+                        if phase == DispatchPhase::Bubble {
+                            assert_eq!(clicked.get(), 1);
+                            clicked.set(2);
+                        }
+                    },
+                )));
+                cx.propagate_event = true;
+                window.dispatch_mouse_event(&MouseDownEvent::default(), cx);
+                assert_eq!(order.get(), 2);
+                // Native child already owns the original press. Observe dismissal
+                // without delivering a second GPUI bubble or replaying a Win32 event.
+                order.set(0);
+                window.native_child_dispatch = true;
+                cx.propagate_event = true;
+                window.dispatch_mouse_event(&MouseDownEvent::default(), cx);
+                assert_eq!(order.get(), 1);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn native_overlay_passive_scope_preserves_keyboard_focus(cx: &mut TestAppContext) {
+        let handle = cx.add_window(|_, _| Empty);
+        handle
+            .update(cx, |_, window, cx| {
+                let focused = cx.focus_handle();
+                window.focus(&focused, cx);
+                window.with_native_overlay(NativeOverlayInput::Passive, |_| {});
+                assert_eq!(window.focused(cx), Some(focused));
+                assert_eq!(window.native_overlay_input, None);
+            })
+            .unwrap();
     }
 }
