@@ -880,7 +880,6 @@ impl X11WindowState {
                 appearance,
                 handle,
                 background_appearance: WindowBackgroundAppearance::Opaque,
-                destroyed: false,
                 external_drag_cancel: None,
                 client_side_decorations_supported,
                 supports_net_moveresize_window,
