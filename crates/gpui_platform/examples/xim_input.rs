@@ -12,7 +12,8 @@ static LOGGER: ProbeLogger = ProbeLogger;
 impl log::Log for ProbeLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         metadata.level() <= log::Level::Debug
-            && (metadata.target().contains("xim") || metadata.target().contains("gpui_platform_linux"))
+            && (metadata.target().contains("xim")
+                || metadata.target().contains("gpui_platform_linux"))
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
@@ -166,7 +167,7 @@ fn main() {
         .clamp(1, 600);
     gpui_platform::application().run(move |cx: &mut App| {
         for id in 0..2 {
-            cx.open_window(
+            cx.open_window_sync(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(60. + id as f32 * 520.), px(100.)),

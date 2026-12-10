@@ -1801,11 +1801,17 @@ impl App {
         })
     }
 
-    pub(crate) fn open_window_sync<V: 'static + Render>(
+    /// Opens a native window immediately on the application thread.
+    ///
+    /// NyaTerm uses this compatibility entry point to register a workspace and its
+    /// window atomically before routing sessions or activation requests. It runs
+    /// the same constructor as `open_window`, without waiting on an executor.
+    pub fn open_window_sync<V: 'static + Render>(
         &mut self,
         options: crate::WindowOptions,
         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
     ) -> anyhow::Result<WindowHandle<V>> {
+        anyhow::ensure!(!self.quitting, "app is quitting");
         self.update(|cx| {
             let id = cx.windows.insert(None);
             let handle = WindowHandle::new(id);
@@ -4022,6 +4028,25 @@ mod test {
                 assert_eq!(Some(display.id()), window.display_id());
             })
             .expect("window exists");
+    }
+
+    #[gpui::test]
+    fn immediate_window_is_registered_before_return_and_rejects_quitting(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let handle = cx
+                .open_window_sync(WindowOptions::default(), |_, cx| cx.new(|_| Empty))
+                .expect("open immediately");
+            assert!(handle.update(cx, |_, _, _| ()).is_ok());
+            assert_eq!(cx.windows().len(), 1);
+            cx.quitting = true;
+            let result = cx.open_window_sync(WindowOptions::default(), |_, _| {
+                panic!("must not construct while quitting")
+            });
+            let result: anyhow::Result<crate::WindowHandle<Empty>> = result;
+            assert!(result.is_err());
+            assert_eq!(cx.windows().len(), 1);
+            cx.quitting = false;
+        });
     }
 
     #[gpui::test]
