@@ -1436,6 +1436,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
+    /// Tells the platform whether GPUI currently owns an in-process typed drag.
+    /// Windows uses this to route captured pointer events across application windows.
+    fn set_internal_drag_active(&self, _active: bool) {}
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
     /// Registers the callback invoked when [`Self::visibility`] changes. Only
     /// transitions are reported; the callback runs on the main thread outside
@@ -2149,6 +2152,13 @@ pub trait PlatformAtlas {
     }
 
     fn remove(&self, key: &AtlasKey);
+    fn update(
+        &self,
+        key: &AtlasKey,
+        bounds: Bounds<DevicePixels>,
+        bytes: &[u8],
+        bytes_per_row: u32,
+    ) -> Result<()>;
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool);
 
@@ -2215,6 +2225,10 @@ impl<Backend> AtlasState<Backend> {
 
     pub fn contains(&self, key: &AtlasKey) -> bool {
         self.tiles_by_key.contains_key(key)
+    }
+
+    pub fn tile(&self, key: &AtlasKey) -> Option<AtlasTile> {
+        self.tiles_by_key.get(key).copied()
     }
 
     pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
@@ -2406,6 +2420,24 @@ impl PlatformAtlas for HeadlessAtlas {
 
     fn take_glyphs_invalidated(&self) -> bool {
         self.glyphs_invalidated.take()
+    }
+
+    fn update(
+        &self,
+        key: &AtlasKey,
+        bounds: Bounds<DevicePixels>,
+        bytes: &[u8],
+        bytes_per_row: u32,
+    ) -> Result<()> {
+        anyhow::ensure!(self.0.lock().contains(key), "atlas tile was not found");
+        anyhow::ensure!(
+            bounds.size.width.0 > 0
+                && bounds.size.height.0 > 0
+                && bytes_per_row >= bounds.size.width.0 as u32 * 4
+                && !bytes.is_empty(),
+            "invalid dynamic texture update"
+        );
+        Ok(())
     }
 
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]

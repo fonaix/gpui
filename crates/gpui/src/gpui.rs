@@ -69,6 +69,9 @@ mod text_system;
 mod transformation;
 mod util;
 mod view;
+mod virtual_file;
+#[cfg(test)]
+mod virtual_file_tests;
 mod window;
 
 #[cfg(feature = "profiler")]
