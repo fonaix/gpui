@@ -3992,7 +3992,9 @@ impl Window {
                 self.sprite_atlas.remove_where(&mut |key| match key {
                     AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
                     AtlasKey::Svg(_) => true,
-                    AtlasKey::Image(_) => false,
+                    AtlasKey::Image(_)
+                    | AtlasKey::DynamicTexture(_)
+                    | AtlasKey::VideoTexture(_) => false,
                 });
                 self.sprite_atlas.take_glyphs_invalidated();
                 self.glyph_cache.clear();
@@ -10636,6 +10638,16 @@ mod tests {
             ) -> Result<Option<AtlasTile>> {
                 self.lookup_calls.set(self.lookup_calls.get() + 1);
                 self.inner.get_or_insert_with(key, build)
+            }
+
+            fn update(
+                &self,
+                key: &AtlasKey,
+                bounds: crate::Bounds<DevicePixels>,
+                bytes: &[u8],
+                bytes_per_row: u32,
+            ) -> anyhow::Result<()> {
+                self.inner.update(key, bounds, bytes, bytes_per_row)
             }
 
             fn remove(&self, key: &AtlasKey) {

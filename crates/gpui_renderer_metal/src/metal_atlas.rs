@@ -172,7 +172,7 @@ impl PlatformAtlas for MetalAtlas {
         bytes: &[u8],
         bytes_per_row: u32,
     ) -> Result<()> {
-        let lock = self.0.lock();
+        let lock = self.state.lock();
         let tile = lock.tile(key).context("atlas tile was not found")?;
         validate_update(tile, bounds, bytes, bytes_per_row)?;
         let absolute = Bounds {

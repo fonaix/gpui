@@ -1,7 +1,9 @@
 use anyhow::{Context as _, Result};
 use etagere::{AtlasAllocator, size2};
 use gpui::{
-    AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size, TileId, DynamicTextureUpdate, OwnedTextureBytes,
+    AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
+    AtlasTextureList, AtlasTile, Bounds, DevicePixels, DynamicTextureUpdate, OwnedTextureBytes,
+    PlatformAtlas, Point, Size, TileId,
 };
 use gpui_util::collections::FxHashMap;
 #[cfg(not(target_family = "wasm"))]
@@ -70,7 +72,7 @@ struct WgpuAtlasTextures {
     max_texture_size: u32,
     color_texture_format: wgpu::TextureFormat,
     storage: WgpuAtlasStorage,
-    pending_uploads: FxHashMap<(AtlasTextureId, u32), PendingUpload>,
+    pending_uploads: FxHashMap<(AtlasTextureId, u32), Vec<PendingUpload>>,
     next_texture_generation: u64,
     dropped_textures: bool,
     dropped_texture_count: u64,
@@ -300,11 +302,11 @@ impl PlatformAtlas for WgpuAtlas {
         size: Size<DevicePixels>,
         bytes: OwnedTextureBytes,
     ) -> Result<Option<AtlasTile>> {
-        self.0.lock().get_or_insert_owned(key, size, bytes)
+        self.state.lock().get_or_insert_owned(key, size, bytes)
     }
 
     fn update_owned_batch(&self, key: &AtlasKey, updates: Vec<DynamicTextureUpdate>) -> Result<()> {
-        let mut lock = self.0.lock();
+        let mut lock = self.state.lock();
         let tile = lock.tile(key).context("atlas tile was not found")?;
         for update in &updates {
             validate_update(
@@ -325,6 +327,7 @@ impl PlatformAtlas for WgpuAtlas {
             };
             lock.backend.upload_owned_with_stride(
                 tile.texture_id,
+                tile.tile_id,
                 absolute,
                 update.bytes,
                 update.bytes_per_row,
@@ -400,15 +403,20 @@ impl PlatformAtlas for WgpuAtlas {
         bytes: &[u8],
         bytes_per_row: u32,
     ) -> Result<()> {
-        let mut lock = self.0.lock();
+        let mut lock = self.state.lock();
         let tile = lock.tile(key).context("atlas tile was not found")?;
         validate_update(tile, bounds, bytes, bytes_per_row)?;
         let absolute = Bounds {
             origin: tile.bounds.origin + bounds.origin,
             size: bounds.size,
         };
-        lock.backend
-            .upload_texture_with_stride(tile.texture_id, absolute, bytes, bytes_per_row)?;
+        lock.backend.upload_texture_with_stride(
+            tile.texture_id,
+            tile.tile_id,
+            absolute,
+            bytes,
+            bytes_per_row,
+        )?;
         Ok(())
     }
 }
@@ -421,8 +429,10 @@ impl AtlasBackend for WgpuAtlasTextures {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile> {
-        let tile = self.allocate(size, kind, is_image).context("failed to allocate")?;
-        if let Err(error) = self.upload_texture(tile.texture_id, tile.bounds, bytes) {
+        let tile = self
+            .allocate(size, kind, is_image)
+            .context("failed to allocate")?;
+        if let Err(error) = self.upload_texture(tile.texture_id, tile.tile_id, tile.bounds, bytes) {
             self.remove(tile);
             return Err(error);
         }
@@ -432,12 +442,16 @@ impl AtlasBackend for WgpuAtlasTextures {
     fn insert_owned(
         &mut self,
         kind: AtlasTextureKind,
+        is_image: bool,
         size: Size<DevicePixels>,
         bytes: OwnedTextureBytes,
     ) -> Result<AtlasTile> {
-        let tile = self.allocate(size, kind).context("failed to allocate")?;
+        let tile = self
+            .allocate(size, kind, is_image)
+            .context("failed to allocate")?;
         if let Err(error) = self.upload_owned_with_stride(
             tile.texture_id,
+            tile.tile_id,
             tile.bounds,
             bytes,
             size.width.0 as u32 * 4,
@@ -608,6 +622,7 @@ impl WgpuAtlasTextures {
     fn upload_texture(
         &mut self,
         id: AtlasTextureId,
+        tile_id: TileId,
         bounds: Bounds<DevicePixels>,
         bytes: &[u8],
     ) -> Result<()> {
@@ -617,12 +632,13 @@ impl WgpuAtlasTextures {
             .map(WgpuAtlasTexture::bytes_per_pixel)
             .unwrap_or(4);
         let bytes_per_row = bounds.size.width.0 as u32 * bytes_per_pixel as u32;
-        self.upload_texture_with_stride(id, bounds, bytes, bytes_per_row)
+        self.upload_texture_with_stride(id, tile_id, bounds, bytes, bytes_per_row)
     }
 
     fn upload_texture_with_stride(
         &mut self,
         id: AtlasTextureId,
+        tile_id: TileId,
         bounds: Bounds<DevicePixels>,
         bytes: &[u8],
         bytes_per_row: u32,
@@ -636,8 +652,11 @@ impl WgpuAtlasTextures {
             .try_reserve(1)
             .context("failed to allocate texture upload queue")?;
 
-        self.pending_uploads.push(PendingUpload {
-            id,
+        let uploads = self.pending_uploads.entry((id, tile_id.0)).or_default();
+        uploads
+            .try_reserve(1)
+            .context("failed to allocate tile upload queue")?;
+        uploads.push(PendingUpload {
             bounds,
             data: Arc::new(data),
             bytes_per_row,
@@ -648,6 +667,7 @@ impl WgpuAtlasTextures {
     fn upload_owned_with_stride(
         &mut self,
         id: AtlasTextureId,
+        tile_id: TileId,
         bounds: Bounds<DevicePixels>,
         bytes: OwnedTextureBytes,
         bytes_per_row: u32,
@@ -666,8 +686,11 @@ impl WgpuAtlasTextures {
         self.pending_uploads
             .try_reserve(1)
             .context("failed to allocate upload queue")?;
-        self.pending_uploads.push(PendingUpload {
-            id,
+        let uploads = self.pending_uploads.entry((id, tile_id.0)).or_default();
+        uploads
+            .try_reserve(1)
+            .context("failed to allocate tile upload queue")?;
+        uploads.push(PendingUpload {
             bounds,
             data,
             bytes_per_row,
@@ -676,33 +699,35 @@ impl WgpuAtlasTextures {
     }
 
     fn flush_uploads(&mut self) {
-        for ((id, _), upload) in self.pending_uploads.drain() {
-            let Some(texture) = self.storage.get(id) else {
-                continue;
-            };
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: upload.bounds.origin.x.0 as u32,
-                        y: upload.bounds.origin.y.0 as u32,
-                        z: 0,
+        for ((id, _), uploads) in self.pending_uploads.drain() {
+            for upload in uploads {
+                let Some(texture) = self.storage.get(id) else {
+                    continue;
+                };
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: upload.bounds.origin.x.0 as u32,
+                            y: upload.bounds.origin.y.0 as u32,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
                     },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                upload.data.as_ref().as_ref(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(upload.bytes_per_row),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: upload.bounds.size.width.0 as u32,
-                    height: upload.bounds.size.height.0 as u32,
-                    depth_or_array_layers: 1,
-                },
-            );
+                    upload.data.as_ref().as_ref(),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(upload.bytes_per_row),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width: upload.bounds.size.width.0 as u32,
+                        height: upload.bounds.size.height.0 as u32,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
         }
     }
 }
@@ -1263,7 +1288,14 @@ mod owned_upload_tests {
             Arc::new(pixels),
         )?;
         assert_eq!(
-            atlas.0.lock().backend.pending_uploads[0]
+            atlas
+                .state
+                .lock()
+                .backend
+                .pending_uploads
+                .values()
+                .next()
+                .unwrap()[0]
                 .data
                 .as_ref()
                 .as_ref()
@@ -1329,7 +1361,7 @@ mod owned_upload_tests {
                 )
                 .is_err()
         );
-        assert!(atlas.0.lock().backend.pending_uploads.is_empty());
+        assert!(atlas.state.lock().backend.pending_uploads.is_empty());
         Ok(())
     }
 }

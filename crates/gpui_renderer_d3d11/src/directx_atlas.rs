@@ -148,7 +148,7 @@ impl PlatformAtlas for DirectXAtlas {
         bytes: &[u8],
         bytes_per_row: u32,
     ) -> anyhow::Result<()> {
-        let lock = self.0.lock();
+        let lock = self.state.lock();
         let tile = lock
             .tile(key)
             .ok_or_else(|| anyhow::anyhow!("atlas tile was not found"))?;

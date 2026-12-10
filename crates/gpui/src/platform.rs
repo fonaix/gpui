@@ -2206,10 +2206,11 @@ pub trait AtlasBackend {
     fn insert_owned(
         &mut self,
         kind: AtlasTextureKind,
+        is_image: bool,
         size: Size<DevicePixels>,
         bytes: OwnedTextureBytes,
     ) -> Result<AtlasTile> {
-        self.insert(kind, size, bytes.as_ref().as_ref())
+        self.insert(kind, is_image, size, bytes.as_ref().as_ref())
     }
 
     fn remove(&mut self, tile: AtlasTile);
@@ -2308,7 +2309,10 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
                 let Some((size, bytes, svg_size)) = build()? else {
                     return Ok(None);
                 };
-                let is_image = matches!(entry.key(), AtlasKey::Image(_));
+                let is_image = matches!(
+                    entry.key(),
+                    AtlasKey::Image(_) | AtlasKey::DynamicTexture(_) | AtlasKey::VideoTexture(_)
+                );
                 let tile =
                     self.backend
                         .insert(entry.key().texture_kind(), is_image, size, &bytes)?;
@@ -2326,9 +2330,17 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
         match self.tiles_by_key.entry(key) {
             Entry::Occupied(entry) => Ok(Some(*entry.get())),
             Entry::Vacant(entry) => {
-                let tile = self
-                    .backend
-                    .insert_owned(entry.key().texture_kind(), size, bytes)?;
+                let tile = self.backend.insert_owned(
+                    entry.key().texture_kind(),
+                    matches!(
+                        entry.key(),
+                        AtlasKey::Image(_)
+                            | AtlasKey::DynamicTexture(_)
+                            | AtlasKey::VideoTexture(_)
+                    ),
+                    size,
+                    bytes,
+                )?;
                 entry.insert(tile);
                 Ok(Some(tile))
             }
@@ -2475,7 +2487,7 @@ impl PlatformAtlas for HeadlessAtlas {
         bytes: &[u8],
         bytes_per_row: u32,
     ) -> Result<()> {
-        anyhow::ensure!(self.0.lock().contains(key), "atlas tile was not found");
+        anyhow::ensure!(self.state.lock().contains(key), "atlas tile was not found");
         anyhow::ensure!(
             bounds.size.width.0 > 0
                 && bounds.size.height.0 > 0

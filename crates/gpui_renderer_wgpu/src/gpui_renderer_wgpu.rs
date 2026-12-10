@@ -12,3 +12,6 @@ pub use wgpu_context::*;
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 pub use wgpu_renderer::WgpuHeadlessRenderer;
 pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod dynamic_texture_tests;
