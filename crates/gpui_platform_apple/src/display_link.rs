@@ -26,6 +26,8 @@ define_class!(
         fn display_link_fired(&self, _link: &CADisplayLink) {
             // The callback may drop its `DisplayLink`, which calls `invalidate`
             // and releases the link's strong reference to `self`.
+            #[cfg(any(test, feature = "test-support"))]
+            let _callback = test_support::CallbackScope::enter();
             let target = self.retain();
             (target.ivars().callback)();
         }
@@ -84,6 +86,8 @@ impl DisplayLink {
     ) -> Self {
         let target = DisplayLinkTarget::new(main_thread, callback);
         let link = Self::attach(&target, paused, create);
+        #[cfg(any(test, feature = "test-support"))]
+        test_support::created();
         Self {
             link,
             target,
@@ -140,6 +144,8 @@ impl DisplayLink {
     pub fn invalidate(&self) {
         if !self.invalidated.replace(true) {
             self.link.invalidate();
+            #[cfg(any(test, feature = "test-support"))]
+            test_support::invalidated();
         }
     }
 
@@ -366,5 +372,63 @@ mod tests {
             demand.can_draw_early(),
             "stopping resets the presented flag"
         );
+    }
+}
+
+/// Native lifecycle observations; unavailable in production builds.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Default)]
+    pub struct Observation {
+        pub created: usize,
+        pub invalidated: usize,
+        pub callbacks: usize,
+    }
+
+    thread_local! {
+        static COUNTS: Cell<Observation> = const { Cell::new(Observation {
+            created: 0, invalidated: 0, callbacks: 0,
+        }) };
+        static CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn observation() -> Observation {
+        COUNTS.get()
+    }
+
+    pub fn in_callback() -> bool {
+        CALLBACK_DEPTH.get() != 0
+    }
+
+    pub(super) fn created() {
+        let mut counts = COUNTS.get();
+        counts.created += 1;
+        COUNTS.set(counts);
+    }
+
+    pub(super) fn invalidated() {
+        let mut counts = COUNTS.get();
+        counts.invalidated += 1;
+        COUNTS.set(counts);
+    }
+
+    pub(super) struct CallbackScope;
+
+    impl CallbackScope {
+        pub(super) fn enter() -> Self {
+            CALLBACK_DEPTH.set(CALLBACK_DEPTH.get() + 1);
+            let mut counts = COUNTS.get();
+            counts.callbacks += 1;
+            COUNTS.set(counts);
+            Self
+        }
+    }
+
+    impl Drop for CallbackScope {
+        fn drop(&mut self) {
+            CALLBACK_DEPTH.set(CALLBACK_DEPTH.get() - 1);
+        }
     }
 }
