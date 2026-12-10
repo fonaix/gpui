@@ -325,6 +325,19 @@ impl WindowsWindowInner {
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE);
 
+        if let Some((target, target_handle, position)) = self.internal_drag_target(handle, lparam) {
+            target.start_tracking_mouse(target_handle, TME_LEAVE);
+            target.restore_cursor_after_hide();
+            let input = PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: mouse_button_from_wparam(wparam),
+                modifiers: current_modifiers(),
+            });
+            if let Some(handled) = dispatch_input_to_window(&target, input) {
+                return Some(if handled { 0 } else { 1 });
+            }
+        }
+
         let x = lparam.signed_loword() as f32;
         let y = lparam.signed_hiword() as f32;
         let scale_factor = self.state.scale_factor.get();
@@ -628,6 +641,42 @@ impl WindowsWindowInner {
         }));
         self.state.callbacks.input.set(Some(func));
         Some(result)
+    }
+
+    fn internal_drag_target(
+        &self,
+        source: HWND,
+        lparam: LPARAM,
+    ) -> Option<(Rc<WindowsWindowInner>, HWND, Point<Pixels>)> {
+        if !self.state.internal_drag_active.get() {
+            return None;
+        }
+        let mut screen_point = POINT {
+            x: lparam.signed_loword().into(),
+            y: lparam.signed_hiword().into(),
+        };
+        if !unsafe { ClientToScreen(source, &mut screen_point) }.as_bool() {
+            return None;
+        }
+        let hovered = unsafe { WindowFromPoint(screen_point) };
+        if hovered.is_invalid() {
+            return None;
+        }
+        let target_handle = unsafe { GetAncestor(hovered, GA_ROOT) };
+        if target_handle.is_invalid() || target_handle == source {
+            return None;
+        }
+        let target = window_from_hwnd(target_handle)?;
+        let mut client_point = screen_point;
+        if !unsafe { ScreenToClient(target_handle, &mut client_point) }.as_bool() {
+            return None;
+        }
+        let position = logical_point(
+            client_point.x as f32,
+            client_point.y as f32,
+            target.state.scale_factor.get(),
+        );
+        Some((target, target_handle, position))
     }
 
     fn handle_xbutton_msg(

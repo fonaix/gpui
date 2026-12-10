@@ -237,6 +237,7 @@ impl WindowsWindowState {
         min_size: Option<Size<Pixels>>,
         appearance: WindowAppearance,
         border_offset: WindowBorderOffset,
+        internal_drag_active: Rc<Cell<bool>>,
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
@@ -568,6 +569,7 @@ impl WindowsWindowInner {
             context.min_size,
             context.appearance,
             context.border_offset.clone(),
+            context.internal_drag_active.clone(),
         )?;
 
         Ok(Rc::new(Self {
@@ -1428,6 +1430,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
         self.state.callbacks.input.set(Some(callback));
+    }
+
+    fn set_internal_drag_active(&self, active: bool) {
+        self.state.internal_drag_active.set(active);
     }
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
