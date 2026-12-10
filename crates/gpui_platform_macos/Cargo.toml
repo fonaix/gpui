@@ -23,6 +23,11 @@ name = "native"
 path = "tests/native/main.rs"
 harness = false
 
+[[test]]
+name = "metal_display_link_lifecycle"
+harness = false
+required-features = ["test-support"]
+
 [features]
 default = ["gpui/default"]
 bench-support = ["gpui/bench-support", "headless-renderer", "gpui_renderer_metal/bench-support"]
