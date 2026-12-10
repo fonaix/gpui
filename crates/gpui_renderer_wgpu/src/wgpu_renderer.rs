@@ -2688,42 +2688,79 @@ impl WgpuHeadlessRenderer {
             .render_target
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
-        let width = target.texture.width();
-        let height = target.texture.height();
+        let image = self.core.read_texture_image(&target.texture)?;
+        self.check_gpu_errors()?;
+        Ok(image)
+    }
+}
+
+#[cfg(all(
+    not(target_family = "wasm"),
+    any(test, feature = "bench-support", feature = "test-support")
+))]
+impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
+    fn render_scene_to_image(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> anyhow::Result<image::RgbaImage> {
+        self.render(scene, size)?;
+        self.read_image()
+    }
+
+    fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
+        self.render(scene, size)
+    }
+
+    fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
+        self.core.atlas.clone()
+    }
+}
+
+fn instance_range(range: Range<usize>) -> Range<u32> {
+    range.start as u32..range.end as u32
+}
+
+#[cfg(all(
+    not(target_family = "wasm"),
+    any(test, feature = "bench-support", feature = "test-support")
+))]
+impl WgpuRendererCore {
+    fn read_texture_image(&mut self, texture: &wgpu::Texture) -> anyhow::Result<image::RgbaImage> {
+        let width = texture.width();
+        let height = texture.height();
         let bytes_per_row = width
             .checked_mul(4)
-            .ok_or_else(|| anyhow::anyhow!("Headless render target row size overflowed"))?;
+            .ok_or_else(|| anyhow::anyhow!("Texture render target row size overflowed"))?;
         let padded_bytes_per_row = bytes_per_row
             .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            .ok_or_else(|| anyhow::anyhow!("Headless padded row size overflowed"))?;
+            .ok_or_else(|| anyhow::anyhow!("Texture padded row size overflowed"))?;
         let buffer_size = u64::from(padded_bytes_per_row)
             .checked_mul(u64::from(height))
-            .ok_or_else(|| anyhow::anyhow!("Headless readback buffer size overflowed"))?;
+            .ok_or_else(|| anyhow::anyhow!("Texture readback buffer size overflowed"))?;
         anyhow::ensure!(
-            buffer_size <= self.core.resources.device.limits().max_buffer_size,
-            "Headless readback buffer size {buffer_size} exceeds maximum buffer size {}",
-            self.core.resources.device.limits().max_buffer_size
+            buffer_size <= self.resources.device.limits().max_buffer_size,
+            "Texture readback buffer size {buffer_size} exceeds maximum buffer size {}",
+            self.resources.device.limits().max_buffer_size
         );
         let readback_buffer = self
-            .core
             .resources
             .device
             .create_buffer(&wgpu::BufferDescriptor {
-                label: Some("headless_readback_buffer"),
+                label: Some("texture_readback_buffer"),
                 size: buffer_size,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
         let mut encoder =
-            self.core
-                .resources
+            self.resources
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("headless_readback_encoder"),
+                    label: Some("texture_readback_encoder"),
                 });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &target.texture,
+                texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -2743,7 +2780,6 @@ impl WgpuHeadlessRenderer {
             },
         );
         let submission = self
-            .core
             .resources
             .queue
             .submit(std::iter::once(encoder.finish()))
@@ -2753,26 +2789,24 @@ impl WgpuHeadlessRenderer {
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 if sender.send(result).is_err() {
-                    log::error!("Headless readback receiver was dropped before mapping completed");
+                    log::error!("Texture readback receiver was dropped before mapping completed");
                 }
             });
-        self.core
-            .resources
+        self.resources
             .device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),
                 timeout: Some(std::time::Duration::from_secs(30)),
             })
-            .map_err(|error| anyhow::anyhow!("Failed to wait for headless rendering: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("Failed to wait for texture rendering: {error}"))?;
         receiver
             .recv_timeout(std::time::Duration::from_secs(30))
-            .map_err(|error| anyhow::anyhow!("Failed to receive headless mapping result: {error}"))?
-            .map_err(|error| anyhow::anyhow!("Failed to map headless readback buffer: {error}"))?;
-        self.check_gpu_errors()?;
+            .map_err(|error| anyhow::anyhow!("Failed to receive texture mapping result: {error}"))?
+            .map_err(|error| anyhow::anyhow!("Failed to map texture readback buffer: {error}"))?;
 
         let mapped_data = readback_buffer.slice(..).get_mapped_range()?;
         let pixel_capacity = usize::try_from(u64::from(bytes_per_row) * u64::from(height))
-            .map_err(|_| anyhow::anyhow!("Headless image size exceeds addressable memory"))?;
+            .map_err(|_| anyhow::anyhow!("Texture image size exceeds addressable memory"))?;
         let mut pixels = Vec::with_capacity(pixel_capacity);
         for row in mapped_data
             .chunks_exact(padded_bytes_per_row as usize)
