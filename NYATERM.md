@@ -1,0 +1,72 @@
+# NyaTerm standalone GPUI fork
+
+Branch: `nyaterm`. Upstream base: `zed-industries/gpui`
+`1ff0c269d9816775888a5d0bfba6e6e8a4472311` (GPUI 0.3.0).
+Migrated on 2026-12-10 from `nyakang/zed`
+`abcd3fef5e5622bdd88e0e9bb7048bfa5da5316b`, based on Zed
+`9a1128236c49bf49e3e866be655f129838ab6e7c`.
+
+## Patch ownership
+
+The concern-separated commits replay the effective NyaTerm series. Their commit
+messages retain source revisions. Platform crates now use `gpui_platform_*`;
+WGPU uses `gpui_renderer_wgpu`; DirectX atlas, renderer and shaders belong to
+`gpui_renderer_d3d11`, not the Windows platform crate.
+
+Preserved contracts:
+
+- Mutable BGRA and planar video textures, explicit color conversion, strided
+  dirty regions, fallible allocation and owned buffers retained until submission.
+- Native child surfaces, regional/passive/modal overlays, cursor and input
+  routing, modal-owner rollback, relative pointer locking and input activity.
+- Deferred native file/directory drag promises and Windows copy-only clipboard
+  streams with independent lifetimes.
+- Accessibility rollback and simulation, macOS KVO/closed-window guards and
+  native lifecycle fixtures, Linux XIM reconnection and input-context ownership.
+- Cached-path translation and platform/headless image readback for regressions.
+
+Standalone integration follows upstream atlas ownership, separated glyph/image
+allocation and eviction. A per-tile ordered upload vector preserves initial
+uploads plus all subsequent dirty regions and cancels them together on removal.
+The regression renders to an actual WGPU target and reads pixels back.
+Windows follows the new D3D11 session/target abstraction, including device
+recovery, while keeping overlay composition and modal-owner restoration.
+
+`App::open_window_sync` is an explicit native compatibility API. NyaTerm's
+controller registers a window and workspace before returning its ID; it cannot
+replace this with an unobserved task without changing session/activation routing.
+This method invokes the upstream constructor directly on the application thread,
+checks quitting and does not block on an executor. Upstream `open_window` retains
+its asynchronous behavior. Native lifecycle fixtures exercise that async API.
+
+## Superseded patches
+
+- The Rust 1.99 scopeguard compatibility patch is omitted: standalone GPUI
+  requires Rust 1.100 and retains upstream `DropGuard`.
+- Upstream already contains the scheduler lock-order fix; retain that code and
+  the fork regression.
+- Historical CAMetalDisplayLink retirement code remains superseded by upstream
+  CADisplayLink. Preserve independent logical-close guards and actual callback
+  observations; do not revive the old implementation.
+
+Historical rationale and earlier verification are in
+[the Zed fork history](docs/nyaterm-zed-history.md). Those results describe the
+old baseline, not verification of this standalone revision.
+
+## Validation
+
+Linux x86_64, Rust 1.100.1 (`cargo +stable`):
+
+- `cargo check -p gpui -p gpui_platform -p gpui_platform_linux -p gpui_renderer_wgpu`: passed.
+- `cargo test -p gpui -p gpui_platform_linux -p gpui_renderer_wgpu -p gpui_scheduler --lib --features gpui/test-support -- --test-threads=1`: 678 + 76 + 58 + 33 passed, two existing ignored tests. Includes actual dirty-region GPU pixel readback and immediate-window registration/quit checks.
+- `cargo clippy -p gpui -p gpui_platform -p gpui_platform_linux -p gpui_renderer_wgpu -p gpui_scheduler --all-targets --features gpui/test-support`: passed.
+- All Rust files changed from the upstream baseline pass scoped rustfmt.
+- Windows GNU x64: `cargo check -p gpui_platform_windows -p gpui_renderer_d3d11 --tests --features gpui_platform_windows/test-support --target x86_64-pc-windows-gnu`: passed.
+- Apple ARM64: `cargo check -p gpui_platform_macos -p gpui_platform_apple --tests --features gpui_platform_macos/test-support,gpui_platform_apple/runtime_shaders --target aarch64-apple-darwin`: passed.
+  An external copy of upstream's host-gated cbindgen/stitch generator produced
+  real runtime Metal source; no placeholder shaders or tracked build edits.
+
+Cross compilation does not establish native Windows/macOS acceptance or native
+D3D/Metal shader compilation. Before release, run the included visible macOS
+lifecycle/KVO fixtures and Windows overlay, modal-owner, clipboard and planar
+video fixtures on those operating systems. Linux tests do not replace them.
