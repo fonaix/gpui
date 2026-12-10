@@ -901,6 +901,12 @@ impl WindowResources {
             }
         };
         let parent_hwnd = owner_guard.owner();
+        if params.kind == WindowKind::Dialog {
+            log::debug!(
+                "modal dialog owner selected: owner={parent_hwnd:?} foreground={:?}",
+                unsafe { GetForegroundWindow() }
+            );
+        }
         let hide_title_bar = params
             .titlebar
             .as_ref()
@@ -1030,6 +1036,12 @@ impl WindowResources {
         let this = context.inner.take().transpose()?;
         let hwnd = creation_result?;
         let this = this.unwrap();
+        if params.kind == WindowKind::Dialog {
+            log::debug!(
+                "modal dialog created: dialog={hwnd:?} owner={parent_hwnd:?} foreground={:?}",
+                unsafe { GetForegroundWindow() }
+            );
+        }
 
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, !fullscreen);
