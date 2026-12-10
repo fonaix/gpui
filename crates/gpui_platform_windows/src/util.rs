@@ -218,3 +218,16 @@ impl Drop for ComApartment {
         unsafe { CoUninitialize() };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::CursorStyle;
+
+    use super::load_cursor;
+
+    #[test]
+    fn hidden_cursor_uses_a_null_native_handle() {
+        assert!(load_cursor(CursorStyle::Hidden).is_none());
+        assert!(load_cursor(CursorStyle::Arrow).is_some());
+    }
+}
