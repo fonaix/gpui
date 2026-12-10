@@ -92,6 +92,7 @@ anyhow.workspace = true
 gpui.workspace = true
 
 [dev-dependencies]
+log.workspace = true
 bench_metrics.workspace = true
 criterion.workspace = true
 # The integration tests use `current_text_system` and `current_headless_renderer`, and
