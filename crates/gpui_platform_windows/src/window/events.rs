@@ -2136,6 +2136,28 @@ mod pointer_capture_tests {
     }
 
     #[test]
+    fn pointer_cancel_pending_loss_rejects_a_late_mouse_up() {
+        let capture = PointerCaptureState::default();
+        capture.begin();
+        let generation = capture
+            .queue_cancel(PointerCancelReason::CaptureLost)
+            .expect("lost capture");
+        assert!(capture.has_pending_cancel(capture.own_generation.get()));
+        // Match the late-up path: release capture without completing the
+        // gesture, then let the posted message clear GPUI's pointer state.
+        {
+            let _guard = capture.release(CaptureReleaseReason::Cancelled);
+            assert!(capture.has_pending_cancel(generation));
+        }
+        assert_eq!(
+            capture.take_cancel(generation),
+            Some(PointerCancelReason::CaptureLost)
+        );
+        assert!(!capture.has_pending_cancel(generation));
+        assert!(capture.take_cancel(generation).is_none());
+    }
+
+    #[test]
     fn pointer_cancel_normal_release_and_native_handoff_do_not_cancel() {
         for reason in [
             CaptureReleaseReason::MouseUp,
