@@ -101,6 +101,8 @@
 //! [`NodeId`]: accesskit::NodeId
 
 pub(crate) mod debug;
+#[cfg(test)]
+mod transaction_tests;
 
 #[cfg(debug_assertions)]
 use crate::EntityId;
@@ -524,6 +526,14 @@ pub(crate) struct A11yNodeBuilder {
     node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
 }
 
+struct A11yNodeCheckpoint {
+    ids_stack: SmallVec<[NodeId; 16]>,
+    nodes_stack: SmallVec<[accesskit::Node; 16]>,
+    all_nodes_len: usize,
+    focus: Option<NodeId>,
+    active_descendant: Option<NodeId>,
+}
+
 impl A11yNodeBuilder {
     fn new() -> Self {
         Self {
@@ -536,6 +546,37 @@ impl A11yNodeBuilder {
             #[cfg(debug_assertions)]
             node_info: FxHashMap::default(),
         }
+    }
+
+    fn checkpoint(&self) -> A11yNodeCheckpoint {
+        // Completed nodes are immutable during prepaint. Only open ancestors
+        // need copies: adding a child or writing synthetic metadata mutates them.
+        A11yNodeCheckpoint {
+            ids_stack: self.ids_stack.clone(),
+            nodes_stack: self.nodes_stack.clone(),
+            all_nodes_len: self.all_nodes.len(),
+            focus: self.focus,
+            active_descendant: self.active_descendant,
+        }
+    }
+
+    fn rollback(&mut self, checkpoint: A11yNodeCheckpoint) {
+        // Every new node is either complete or still on the stack. Forget its
+        // identity before the retry so that real duplicate IDs remain errors.
+        for (id, _) in self.all_nodes.drain(checkpoint.all_nodes_len..) {
+            self.seen_ids.remove(&id);
+            #[cfg(debug_assertions)]
+            self.node_info.remove(&id);
+        }
+        for id in &self.ids_stack[checkpoint.ids_stack.len()..] {
+            self.seen_ids.remove(id);
+            #[cfg(debug_assertions)]
+            self.node_info.remove(id);
+        }
+        self.ids_stack = checkpoint.ids_stack;
+        self.nodes_stack = checkpoint.nodes_stack;
+        self.focus = checkpoint.focus;
+        self.active_descendant = checkpoint.active_descendant;
     }
 
     /// Records provenance for a node already pushed this frame. Debug builds only.
