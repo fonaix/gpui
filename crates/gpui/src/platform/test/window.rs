@@ -1069,8 +1069,8 @@ mod dynamic_texture_tests {
         AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, DynamicTextureId, PlatformAtlas,
         Point, Size, TileId, point, size,
     };
-    use collections::HashMap;
     use parking_lot::Mutex;
+    use std::collections::HashMap;
 
     pub(crate) struct TestAtlasState {
         next_id: u32,
@@ -1098,7 +1098,7 @@ mod dynamic_texture_tests {
                 Option<(Size<crate::DevicePixels>, std::borrow::Cow<'a, [u8]>)>,
             >,
         ) -> anyhow::Result<Option<crate::AtlasTile>> {
-            let mut state = self.0.lock();
+            let state = self.0.lock();
             if let Some(&tile) = state.tiles.get(&key) {
                 return Ok(Some(tile));
             }

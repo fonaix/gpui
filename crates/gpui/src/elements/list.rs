@@ -1769,9 +1769,8 @@ mod test {
     use crate::{
         self as gpui, AnyElement, AppContext, Bounds, Context, Element, FollowMode,
         InteractiveElement, IntoElement, ListOffset, ListSizingBehavior, ListState, ParentElement,
-        Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, canvas, div, list,
-        point, px, size,
-        StatefulInteractiveElement,
+        Pixels, Render, StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext,
+        Window, canvas, div, list, point, px, size,
     };
 
     #[cfg(not(target_family = "wasm"))]
@@ -1871,7 +1870,7 @@ mod test {
                     .unwrap();
                 let children = log["children"].as_array().unwrap();
                 assert_eq!(children.len(), painted.borrow().len());
-                let mut ids = collections::FxHashSet::default();
+                let mut ids = gpui_util::collections::FxHashSet::default();
                 for (index, bounds) in painted.borrow().iter() {
                     let label = format!("row-{index}");
                     let (key, node) = nodes

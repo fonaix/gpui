@@ -85,7 +85,7 @@ mod native {
             autoreleasepool(|_| unsafe {
                 // AppKit can query the class before MacWindow attaches its state.
                 let class = AnyClass::get(c"GPUIView").expect("registered GPUIView");
-                let view: *mut AnyObject = msg_send![class, alloc];
+                let view: objc2::rc::Allocated<AnyObject> = msg_send![class, alloc];
                 let view: Retained<AnyObject> = msg_send![view,
                     initWithFrame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(100., 100.))];
                 query(&view);
@@ -138,7 +138,7 @@ mod native {
                         autoreleasepool(|_| cx.update(|cx| {
                             handle.update(cx, |_, window, cx| {
                                 window.refresh();
-                                window.draw(cx);
+                                window.draw(cx).clear(cx);
                                 assert_eq!(window.is_a11y_active(), !disabled);
                             }).expect("draw activated tree");
                         }));
