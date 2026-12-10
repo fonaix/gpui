@@ -174,7 +174,7 @@ mod tests {
                         "public.data"
                     });
                     let name: Retained<NSString> = unsafe {
-                        msg_send![&*delegate, filePromiseProvider: &*promise fileNameForType: &*file_type]
+                        msg_send![&*delegate, filePromiseProvider: &*promise, fileNameForType: &*file_type]
                     };
                     assert_eq!(name.to_string(), "你好");
                     let queue: Retained<NSOperationQueue> = unsafe {
@@ -189,7 +189,7 @@ mod tests {
                         calls.fetch_add(1, Ordering::SeqCst);
                     });
                     let _: () = unsafe {
-                        msg_send![&*delegate, filePromiseProvider: &*promise writePromiseToURL: &*url completionHandler: &*completion]
+                        msg_send![&*delegate, filePromiseProvider: &*promise, writePromiseToURL: &*url, completionHandler: &*completion]
                     };
                     assert_eq!(calls.load(Ordering::SeqCst), 1);
                     assert_eq!(

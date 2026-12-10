@@ -102,8 +102,7 @@ mod native {
                 };
                 let key = NSString::from_str("hidden");
                 for iteration in 0..20 {
-                    let (handle, view, content) = autoreleasepool(|_| cx.update(|cx| {
-                        let handle = cx.open_window(WindowOptions {
+                    let handle = cx.open_window(WindowOptions {
                             show: false,
                             focus: false,
                             ..Default::default()
@@ -111,7 +110,8 @@ mod native {
                             let focus = cx.focus_handle();
                             window.focus(&focus, cx);
                             Prompt { focus }
-                        })).expect("open native window");
+                        })).await.expect("open native window");
+                    let (view, content) = autoreleasepool(|_| cx.update(|cx| {
                         let (view, content) = handle.update(cx, |_, window, _| unsafe {
                             let RawWindowHandle::AppKit(raw) = HasWindowHandle::window_handle(window)
                                 .expect("native handle").as_raw() else { panic!("AppKit handle") };
@@ -121,7 +121,7 @@ mod native {
                             let content: Retained<AnyObject> = msg_send![native_window, contentView];
                             (view, content)
                         }).expect("read native window");
-                        (handle, view, content)
+                        (view, content)
                     }));
 
                     // Exercise both an adapter that was never queried and one

@@ -1253,7 +1253,7 @@ impl MacWindow {
                 msg_send![hidden_image, initWithSize: NSSize::new(1., 1.)];
             let hidden_cursor: *mut AnyObject = msg_send![
                 hidden_cursor,
-                initWithImage: hidden_image
+                initWithImage: hidden_image,
                 hotSpot: NSPoint::new(0., 0.)
             ];
             let _: () = msg_send![hidden_image, release];

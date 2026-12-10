@@ -74,10 +74,13 @@ mod native {
         closed_from_frame: Rc<Cell<bool>>,
     }
 
-    fn open(cx: &mut App, right: bool) -> Fixture {
+    async fn open(cx: &mut AsyncApp, right: bool) -> Fixture {
         let frames = Rc::new(Cell::new(0));
         let arm = Rc::new(Cell::new(false));
         let closed_from_frame = Rc::new(Cell::new(false));
+        let render_frames = frames.clone();
+        let render_arm = arm.clone();
+        let render_closed = closed_from_frame.clone();
         let handle = cx
             .open_window(
                 WindowOptions {
@@ -89,14 +92,15 @@ mod native {
                     ))),
                     ..Default::default()
                 },
-                |_, cx| {
+                move |_, cx| {
                     cx.new(|_| Surface {
-                        frames: frames.clone(),
-                        close_in_render: arm.clone(),
-                        closed_from_frame: closed_from_frame.clone(),
+                        frames: render_frames,
+                        close_in_render: render_arm,
+                        closed_from_frame: render_closed,
                     })
                 },
             )
+            .await
             .expect("open visible native window");
         let view = handle
             .update(cx, |_, window, _| unsafe {
@@ -197,12 +201,15 @@ mod native {
                     ] {
                         for _ in 0..100 {
                             let before = test_support::observation();
-                            let first = autoreleasepool(|_| cx.update(|cx| open(cx, false)));
-                            let second = matches!(
+                            let first = open(cx, false).await;
+                            let second = if matches!(
                                 mode,
                                 CloseMode::OtherWindow | CloseMode::SynchronousOtherWindow
-                            )
-                            .then(|| autoreleasepool(|_| cx.update(|cx| open(cx, true))));
+                            ) {
+                                Some(open(cx, true).await)
+                            } else {
+                                None
+                            };
                             wait_until(cx, "real display-link frames", || {
                                 first.frames.get() > 0
                                     && second.as_ref().is_none_or(|w| w.frames.get() > 0)
