@@ -1209,7 +1209,44 @@ impl WindowsPlatformInner {
         window.apply_cursor(self.cursor_handle());
     }
 
+    fn observe_native_input_activity(&self, msg: &MSG) {
+        use gpui::InputActivityKind;
+        let kind = match msg.message {
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => InputActivityKind::Keyboard,
+            WM_CHAR | WM_SYSCHAR => InputActivityKind::Text,
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
+            | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP => {
+                InputActivityKind::Pointer
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => InputActivityKind::Gesture,
+            _ => return,
+        };
+        let owner = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+        if owner == msg.hwnd {
+            return; // Ordinary GPUI input is observed by Window::dispatch_event.
+        }
+        let Some(window) = self.window_from_hwnd(owner) else {
+            return;
+        };
+        let callbacks = &window.state.callbacks;
+        if msg.message == WM_MOUSEMOVE
+            && callbacks
+                .native_activity_position
+                .replace(Some((msg.pt.x, msg.pt.y)))
+                == Some((msg.pt.x, msg.pt.y))
+        {
+            return;
+        }
+        if let Some(mut callback) = callbacks.native_input_activity.take() {
+            callback(kind);
+            callbacks.native_input_activity.set(Some(callback));
+        }
+    }
+
     fn translate_accelerator(&self, msg: &MSG) -> bool {
+        // Called by both the main loop and the foreground-task input drain,
+        // before ActiveX or another native child can consume the original message.
+        self.observe_native_input_activity(msg);
         if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
             return false;
         }
