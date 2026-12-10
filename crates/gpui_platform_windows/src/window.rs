@@ -947,7 +947,7 @@ impl WindowResources {
         };
         let dwstyle = dwstyle | WS_CAPTION | WS_CLIPSIBLINGS;
         dwexstyle |= WS_EX_WINDOWEDGE;
-        if graphics.uses_direct_composition() {
+        if graphics.uses_direct_composition() && !params.native_child_surfaces {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
 
