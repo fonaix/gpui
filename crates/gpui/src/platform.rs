@@ -2189,6 +2189,15 @@ pub trait AtlasBackend {
         bytes: &[u8],
     ) -> Result<AtlasTile>;
 
+    fn insert_owned(
+        &mut self,
+        kind: AtlasTextureKind,
+        size: Size<DevicePixels>,
+        bytes: OwnedTextureBytes,
+    ) -> Result<AtlasTile> {
+        self.insert(kind, size, bytes.as_ref().as_ref())
+    }
+
     fn remove(&mut self, tile: AtlasTile);
 
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize;
@@ -2290,6 +2299,24 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
                     self.backend
                         .insert(entry.key().texture_kind(), is_image, size, &bytes)?;
                 Ok(Some(*entry.insert(AtlasEntry { tile, svg_size })))
+            }
+        }
+    }
+
+    pub fn get_or_insert_owned(
+        &mut self,
+        key: AtlasKey,
+        size: Size<DevicePixels>,
+        bytes: OwnedTextureBytes,
+    ) -> Result<Option<AtlasTile>> {
+        match self.tiles_by_key.entry(key) {
+            Entry::Occupied(entry) => Ok(Some(*entry.get())),
+            Entry::Vacant(entry) => {
+                let tile = self
+                    .backend
+                    .insert_owned(entry.key().texture_kind(), size, bytes)?;
+                entry.insert(tile);
+                Ok(Some(tile))
             }
         }
     }
