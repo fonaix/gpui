@@ -605,3 +605,31 @@ fn skia_path(path: &lyon_path::Path) -> Option<tiny_skia_path::Path> {
     }
     builder.finish()
 }
+
+#[cfg(test)]
+mod translation_tests {
+    use super::{FillRule, Path, PathCurve};
+    use crate::{point, px};
+
+    #[test]
+    fn translation_preserves_curve_shape_winding_and_original() {
+        let curve = PathCurve::new(point(1., 2.), point(3., 6.), point(8., 10.), -1.);
+        let original = Path::from_curves(vec![curve], FillRule::EvenOdd);
+        let shifted = original.translated(point(px(20.), px(-4.)));
+        assert_eq!(original.curves[0], curve);
+        assert!(shifted.even_odd());
+        let translated = shifted.curves[0];
+        assert_eq!(translated.a, curve.a);
+        assert_eq!(translated.b, curve.b);
+        assert_eq!(translated.sign, curve.sign);
+        assert_eq!(translated.p0, point(21., -2.));
+        assert_eq!(translated.p1, point(28., 6.));
+        assert_eq!(shifted.bounds().size, original.bounds().size);
+        for scale in [1., 2.] {
+            let before = original.bin(scale).bounds();
+            let after = shifted.bin(scale).bounds();
+            assert_eq!(after.origin.x.0 - before.origin.x.0, 20. * scale);
+            assert_eq!(after.origin.y.0 - before.origin.y.0, -4. * scale);
+        }
+    }
+}
