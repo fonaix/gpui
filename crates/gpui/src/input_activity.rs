@@ -147,6 +147,11 @@ mod tests {
             PlatformInput::Scroll(ScrollEvent::default()),
             PlatformInput::Scroll(ScrollEvent {
                 delta: ScrollDelta::Lines(point(0., 1.)),
+                source: ScrollSource::Momentum,
+                ..Default::default()
+            }),
+            PlatformInput::Scroll(ScrollEvent {
+                delta: ScrollDelta::Lines(point(0., 1.)),
                 source: ScrollSource::Touch,
                 ..Default::default()
             }),
