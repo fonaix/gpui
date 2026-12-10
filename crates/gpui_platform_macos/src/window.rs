@@ -990,6 +990,9 @@ impl MacWindowState {
     }
 
     fn start_display_link(&mut self) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         if !self
             .native_window()
             .occlusionState()
@@ -4095,6 +4098,9 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
     if let Some(mut callback) = lock.request_frame_callback.take() {
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
@@ -4106,6 +4112,9 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
         });
 
         let mut lock = window_state.lock();
+        if lock.closed.load(Ordering::Acquire) {
+            return;
+        }
         lock.request_frame_callback = Some(callback);
         lock.renderer.set_presents_with_transaction(false);
         lock.start_display_link();
@@ -4118,6 +4127,9 @@ extern "C" fn step(view: *mut c_void) {
     let view = view as *mut AnyObject;
     let window_state = unsafe { get_window_state(&*view) };
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
         let signal = match &lock.frame_source {
@@ -4134,7 +4146,13 @@ extern "C" fn step(view: *mut c_void) {
             signal_source,
             ..Default::default()
         });
-        window_state.lock().request_frame_callback = Some(callback);
+        {
+            let mut lock = window_state.lock();
+            if lock.closed.load(Ordering::Acquire) {
+                return;
+            }
+            lock.request_frame_callback = Some(callback);
+        }
         native_views::check_pointer_after_frame(&window_state);
     }
 }
@@ -4142,6 +4160,9 @@ extern "C" fn step(view: *mut c_void) {
 fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
     let FrameSource::View(frames) = &lock.frame_source else {
         return;
     };
@@ -4181,6 +4202,9 @@ fn draw_after_input(this: &AnyObject) {
     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return;
+    }
     let FrameSource::View(view_link) = &lock.frame_source else {
         return;
     };
@@ -4198,7 +4222,13 @@ fn draw_after_input(this: &AnyObject) {
         signal_source: FrameRequestSource::LocalSchedule,
         ..Default::default()
     });
-    window_state.lock().request_frame_callback = Some(callback);
+    {
+        let mut lock = window_state.lock();
+        if lock.closed.load(Ordering::Acquire) {
+            return;
+        }
+        lock.request_frame_callback = Some(callback);
+    }
     native_views::check_pointer_after_frame(&window_state);
 }
 

@@ -1030,7 +1030,9 @@ pub(super) fn check_pointer_after_frame(window_state: &Rc<Mutex<MacWindowState>>
         let Some(mut lock) = window_state.try_lock() else {
             return;
         };
-        if !std::mem::take(&mut lock.native_views.drew_since_pointer_check) {
+        if lock.closed.load(std::sync::atomic::Ordering::Acquire)
+            || !std::mem::take(&mut lock.native_views.drew_since_pointer_check)
+        {
             return;
         }
         lock.native_window
