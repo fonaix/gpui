@@ -8,6 +8,9 @@ mod direct_write;
 mod dispatcher;
 mod display;
 mod graphics;
+mod external_drag;
+#[cfg(test)]
+mod external_drag_tests;
 mod keyboard;
 mod messages;
 mod platform;

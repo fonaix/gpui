@@ -51,6 +51,28 @@ fn should_suppress_syscommand(wparam: WPARAM, lparam: LPARAM) -> bool {
     cmd == SC_KEYMENU && lparam.0 != VK_SPACE.0 as isize
 }
 
+fn mouse_button_from_wparam(wparam: WPARAM) -> Option<MouseButton> {
+    match MODIFIERKEYS_FLAGS(wparam.loword() as u32) {
+        flags if flags.contains(MK_LBUTTON) => Some(MouseButton::Left),
+        flags if flags.contains(MK_RBUTTON) => Some(MouseButton::Right),
+        flags if flags.contains(MK_MBUTTON) => Some(MouseButton::Middle),
+        flags if flags.contains(MK_XBUTTON1) => {
+            Some(MouseButton::Navigate(NavigationDirection::Back))
+        }
+        flags if flags.contains(MK_XBUTTON2) => {
+            Some(MouseButton::Navigate(NavigationDirection::Forward))
+        }
+        _ => None,
+    }
+}
+
+fn dispatch_input_to_window(window: &Rc<WindowsWindowInner>, input: PlatformInput) -> Option<bool> {
+    let mut callback = window.state.callbacks.input.take()?;
+    let handled = !callback(input).propagate;
+    window.state.callbacks.input.set(Some(callback));
+    Some(handled)
+}
+
 impl WindowsWindowInner {
     pub(super) fn handle_msg(
         self: &Rc<Self>,
@@ -308,18 +330,7 @@ impl WindowsWindowInner {
         let scale_factor = self.state.scale_factor.get();
         let new_position = logical_point(x, y, scale_factor);
 
-        let pressed_button = match MODIFIERKEYS_FLAGS(wparam.loword() as u32) {
-            flags if flags.contains(MK_LBUTTON) => Some(MouseButton::Left),
-            flags if flags.contains(MK_RBUTTON) => Some(MouseButton::Right),
-            flags if flags.contains(MK_MBUTTON) => Some(MouseButton::Middle),
-            flags if flags.contains(MK_XBUTTON1) => {
-                Some(MouseButton::Navigate(NavigationDirection::Back))
-            }
-            flags if flags.contains(MK_XBUTTON2) => {
-                Some(MouseButton::Navigate(NavigationDirection::Forward))
-            }
-            _ => None,
-        };
+        let pressed_button = mouse_button_from_wparam(wparam);
 
         // Suppress synthetic WM_MOUSEMOVE events that Windows fires when a window
         // repaints under the cursor (e.g. command palette opening). These are not
