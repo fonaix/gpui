@@ -41,6 +41,7 @@ pub(crate) struct TestWindowState {
     hit_test_native_view_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>>,
     native_view_focused_callback: Option<Box<dyn FnMut(NativeViewId)>>,
     key_down_before_native_view_callback: Option<Box<dyn FnMut(KeyDownEvent) -> bool>>,
+    a11y_callbacks: Option<A11yCallbacks>,
     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
     visibility: WindowVisibility,
@@ -145,6 +146,7 @@ impl TestWindow {
             close_callback: None,
             #[cfg(any(target_os = "windows", test, feature = "test-support"))]
             hit_test_window_control_callback: None,
+            a11y_callbacks: None,
             input_callback: None,
             active_status_change_callback: None,
             visibility: WindowVisibility::Visible,
@@ -189,6 +191,38 @@ impl TestWindow {
         if let Some(callback) = callback {
             callback();
         }
+    }
+
+    pub(crate) fn activate_accessibility(&self) -> bool {
+        let callbacks = self.0.lock().a11y_callbacks.take();
+        let Some(callbacks) = callbacks else {
+            return false;
+        };
+        // Platform callbacks can schedule window updates; never hold the test
+        // window lock while invoking them.
+        let activated = (callbacks.activation)().is_some();
+        self.0.lock().a11y_callbacks = Some(callbacks);
+        activated
+    }
+
+    pub(crate) fn simulate_accessibility_action(&self, request: accesskit::ActionRequest) {
+        let callbacks = self
+            .0
+            .lock()
+            .a11y_callbacks
+            .take()
+            .expect("accessibility is enabled");
+        (callbacks.action)(request);
+        self.0.lock().a11y_callbacks = Some(callbacks);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hit_test_window_control(&self) -> Option<WindowControlArea> {
+        let callback = self.0.lock().hit_test_window_control_callback.take();
+        let mut callback = callback?;
+        let area = callback();
+        self.0.lock().hit_test_window_control_callback = Some(callback);
+        area
     }
 
     pub fn simulate_scheduled_frame(&self) -> bool {
