@@ -880,6 +880,8 @@ impl X11WindowState {
                 appearance,
                 handle,
                 background_appearance: WindowBackgroundAppearance::Opaque,
+                destroyed: false,
+                external_drag_cancel: None,
                 client_side_decorations_supported,
                 supports_net_moveresize_window,
                 decorations: WindowDecorations::Server,
@@ -1191,6 +1193,9 @@ impl X11WindowStatePtr {
     }
 
     pub(crate) fn close(&self) {
+        if let Some(cancelled) = self.state.borrow_mut().external_drag_cancel.take() {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+        }
         let state = self.state.borrow();
         let client = state.client.clone();
         let children = state.children.clone();
