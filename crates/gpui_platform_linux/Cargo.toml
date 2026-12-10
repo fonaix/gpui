@@ -123,8 +123,8 @@ x11rb = { version = "0.13.1", features = [
     "sync",
     "dri3",
 ], optional = true }
-# WARNING: If you change this, you must also publish a new version of zed-xim to crates.io
-xim = { git = "https://github.com/zed-industries/xim-rs.git", rev = "16f35a2c881b815a2b6cdfd6687988e84f8447d8", features = [
+# NyaTerm owns the X11 client lifetime patch at this exact fork revision.
+xim = { git = "https://github.com/nyakang/xim-rs.git", rev = "d422786a20d3da13e610ca8faec6b518dc008f5f", features = [
     "x11rb-xcb",
     "x11rb-client",
 ], package = "zed-xim", version = "0.4.0-zed", optional = true }
