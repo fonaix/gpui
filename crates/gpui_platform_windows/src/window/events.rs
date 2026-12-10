@@ -307,6 +307,8 @@ impl WindowsWindowInner {
             }
         }
 
+        self.modal_owner
+            .close_requested(self.get_raw_handle(), true);
         // DefWindowProcW would destroy the HWND before GPUI processes the close.
         // Leave native destruction to WindowsWindow::drop.
         if let Some(callback) = self.state.callbacks.close.take() {

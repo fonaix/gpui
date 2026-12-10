@@ -11,6 +11,7 @@ mod graphics;
 mod external_drag;
 #[cfg(test)]
 mod external_drag_tests;
+mod graphics;
 mod keyboard;
 mod messages;
 mod platform;

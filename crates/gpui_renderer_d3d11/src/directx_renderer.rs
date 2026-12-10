@@ -474,7 +474,9 @@ impl D3D11Renderer {
             .context("Creating DirectXRenderPipelines")?;
 
         let mut direct_composition = create_direct_composition(&devices, &resources, target)?;
-        if let (Some(composition), RenderTargetKind::Window { hwnd, .. }) = (direct_composition.as_mut(), target) {
+        if let (Some(composition), RenderTargetKind::Window { hwnd, .. }) =
+            (direct_composition.as_mut(), target)
+        {
             composition.set_above_children(hwnd, self.overlay_hwnd.is_none())?;
         }
 
@@ -530,15 +532,17 @@ impl D3D11Renderer {
         result
     }
 
-    pub(crate) fn set_native_overlay(&mut self, hwnd: Option<HWND>) -> Result<()> {
+    pub fn set_native_overlay(&mut self, hwnd: Option<HWND>) -> Result<()> {
         anyhow::ensure!(
             hwnd.is_none() || self.direct_composition.is_some(),
             "native child overlays require DirectComposition"
         );
-        if let Some(composition) = self.direct_composition.as_mut() {
+        if let (Some(composition), RenderTargetKind::Window { hwnd: owner, .. }) =
+            (self.direct_composition.as_mut(), self.target)
+        {
             // The owner scene must sit below HWND children. Only the separate
             // owned popup presents explicitly scoped menus and dialogs above them.
-            composition.set_above_children(self.hwnd, hwnd.is_none())?;
+            composition.set_above_children(owner, hwnd.is_none())?;
         }
         self.overlay_target.take();
         self.overlay_hwnd = hwnd;
@@ -558,8 +562,15 @@ impl D3D11Renderer {
         }
         self.overlay_target.take();
         let devices = self.devices.as_ref().context("missing overlay device")?;
-        let resources =
-            DirectXResources::new(devices, self.width.max(1), self.height.max(1), hwnd, false)?;
+        let resources = DirectXResources::new(
+            devices,
+            self.width.max(1),
+            self.height.max(1),
+            RenderTargetKind::Window {
+                hwnd,
+                disable_direct_composition: false,
+            },
+        )?;
         let composition = DirectComposition::new(
             devices
                 .dxgi_device
@@ -567,7 +578,12 @@ impl D3D11Renderer {
                 .context("missing composition device")?,
             hwnd,
         )?;
-        composition.set_swap_chain(&resources.swap_chain)?;
+        composition.set_swap_chain(
+            resources
+                .swap_chain
+                .as_ref()
+                .context("missing overlay swap chain")?,
+        )?;
         self.overlay_target = Some(OverlayTarget {
             resources: Some(resources),
             _composition: composition,
@@ -2190,8 +2206,7 @@ pub(crate) mod shader_resources {
 }
 #[cfg(all(test, feature = "test-support"))]
 mod planar_video_tests {
-    use crate::directx_devices::DirectXDevices;
-    use crate::directx_renderer::DirectXRenderer;
+    use crate::{D3D11Session, FontRenderingParams};
     use gpui::{
         AtlasKey, Bounds, ContentMask, Corners, DevicePixels, DynamicTextureId, PlatformAtlas,
         Point, PolychromeSprite, Scene, Size, WindowBackgroundAppearance,
@@ -2244,9 +2259,17 @@ mod planar_video_tests {
                     None,
                 )?
             });
-            let devices = DirectXDevices::new()?;
-            let mut renderer = DirectXRenderer::new(parent.0, &devices, true)?;
-            renderer.resize(Size::new(DevicePixels(16), DevicePixels(16)))?;
+            let session = D3D11Session::new(true)?;
+            let mut renderer = session.create_renderer(
+                parent.0,
+                FontRenderingParams {
+                    gamma_ratios: [1.0; 4],
+                    grayscale_enhanced_contrast: 0.0,
+                    subpixel_enhanced_contrast: 0.0,
+                    is_bgr: false,
+                },
+            )?;
+            renderer.resize(Size::new(DevicePixels(16), DevicePixels(16)));
             let atlas = renderer.atlas.clone();
             let key = AtlasKey::VideoTexture(DynamicTextureId(100));
             let tile = atlas
