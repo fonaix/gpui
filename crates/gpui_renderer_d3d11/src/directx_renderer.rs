@@ -109,6 +109,8 @@ pub struct D3D11Renderer {
     direct_composition: Option<DirectComposition>,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
+    overlay_hwnd: Option<HWND>,
+    overlay_target: Option<OverlayTarget>,
 
     width: u32,
     height: u32,
@@ -187,6 +189,13 @@ struct DirectComposition {
     comp_device: IDCompositionDevice,
     comp_target: IDCompositionTarget,
     comp_visual: IDCompositionVisual,
+}
+
+struct OverlayTarget {
+    resources: Option<DirectXResources>,
+    _composition: DirectComposition,
+    width: u32,
+    height: u32,
 }
 
 impl DirectXRendererDevices {
@@ -299,6 +308,8 @@ impl D3D11Renderer {
             direct_composition,
             font_rendering_params,
             invalidate_devices,
+            overlay_hwnd: None,
+            overlay_target: None,
             width: 1,
             height: 1,
             skip_draws: false,
@@ -428,6 +439,7 @@ impl D3D11Renderer {
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         let target = self.target;
+        self.overlay_target.take();
 
         #[cfg(debug_assertions)]
         let old_device = self.devices.as_ref().map(|devices| devices.device.clone());
@@ -490,8 +502,69 @@ impl D3D11Renderer {
             // and so likely do not have the textures anymore that are required for drawing
             return Ok(());
         }
-        self.render(scene, clear_color(background_appearance))?;
-        self.present()
+        if self.overlay_hwnd.is_none() {
+            self.render(scene, clear_color(background_appearance))?;
+            return self.present();
+        }
+        self.ensure_overlay_target()?;
+        let (owner_scene, overlay_scene) = scene.native_child_layers();
+        self.render(&owner_scene, clear_color(background_appearance))?;
+        self.present()?;
+        let mut target = self
+            .overlay_target
+            .take()
+            .context("missing native overlay target")?;
+        // Reuse the same atlas, device, pipeline and instance buffers. Only the
+        // swap chain/render targets differ, so glyph/image tile IDs stay valid.
+        std::mem::swap(&mut self.resources, &mut target.resources);
+        let result = self
+            .render(&overlay_scene, [0.0; 4])
+            .and_then(|()| self.present());
+        std::mem::swap(&mut self.resources, &mut target.resources);
+        self.overlay_target = Some(target);
+        result
+    }
+
+    pub(crate) fn set_native_overlay(&mut self, hwnd: Option<HWND>) -> Result<()> {
+        anyhow::ensure!(
+            hwnd.is_none() || self.direct_composition.is_some(),
+            "native child overlays require DirectComposition"
+        );
+        self.overlay_target.take();
+        self.overlay_hwnd = hwnd;
+        self.ensure_overlay_target()
+    }
+
+    fn ensure_overlay_target(&mut self) -> Result<()> {
+        let Some(hwnd) = self.overlay_hwnd else {
+            return Ok(());
+        };
+        if self
+            .overlay_target
+            .as_ref()
+            .is_some_and(|target| target.width == self.width && target.height == self.height)
+        {
+            return Ok(());
+        }
+        self.overlay_target.take();
+        let devices = self.devices.as_ref().context("missing overlay device")?;
+        let resources =
+            DirectXResources::new(devices, self.width.max(1), self.height.max(1), hwnd, false)?;
+        let composition = DirectComposition::new(
+            devices
+                .dxgi_device
+                .as_ref()
+                .context("missing composition device")?,
+            hwnd,
+        )?;
+        composition.set_swap_chain(&resources.swap_chain)?;
+        self.overlay_target = Some(OverlayTarget {
+            resources: Some(resources),
+            _composition: composition,
+            width: self.width,
+            height: self.height,
+        });
+        Ok(())
     }
 
     /// Clear the render target to `clear_color` and encode every
