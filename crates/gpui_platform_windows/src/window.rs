@@ -238,6 +238,7 @@ impl WindowsWindowState {
         appearance: WindowAppearance,
         border_offset: WindowBorderOffset,
         internal_drag_active: Rc<Cell<bool>>,
+        pointer_capture_generation: Rc<Cell<usize>>,
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
@@ -549,6 +550,10 @@ impl WindowsWindowInner {
         self.resources.registry.remove(self.hwnd);
     }
 
+    pub(crate) fn get_raw_handle(&self) -> HWND {
+        self.hwnd
+    }
+
     /// Whether the window is being presented: shown and not minimized. Windows
     /// has no notification for a window fully covered by other windows, so
     /// that case reports `Visible`.
@@ -570,6 +575,7 @@ impl WindowsWindowInner {
             context.appearance,
             context.border_offset.clone(),
             context.internal_drag_active.clone(),
+            context.pointer_capture_generation.clone(),
         )?;
 
         Ok(Rc::new(Self {

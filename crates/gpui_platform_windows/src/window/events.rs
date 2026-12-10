@@ -685,6 +685,53 @@ impl WindowsWindowInner {
         Some((target, target_handle, position))
     }
 
+    pub(crate) fn release_pointer_capture(&self, reason: CaptureReleaseReason) {
+        let _guard = self.state.pointer_capture.release(reason);
+        if unsafe { GetCapture() } == self.get_raw_handle() {
+            unsafe { ReleaseCapture() }.log_err();
+        }
+    }
+
+    fn queue_pointer_cancel(&self, reason: PointerCancelReason) {
+        if let Some(generation) = self.state.pointer_capture.queue_cancel(reason) {
+            self.post_pointer_cancel(generation);
+        }
+    }
+
+    fn post_pointer_cancel(&self, generation: usize) {
+        // Capture changes may re-enter while GPUI's AppCell is borrowed. The
+        // generation also prevents a queued cancellation from ending a new drag.
+        unsafe {
+            PostMessageW(
+                Some(self.get_raw_handle()),
+                WM_GPUI_POINTER_CANCELLED,
+                WPARAM(self.validation_number),
+                LPARAM(generation as isize),
+            )
+        }
+        .log_err();
+    }
+
+    fn handle_pointer_cancelled_msg(&self, wparam: WPARAM, lparam: LPARAM) {
+        if wparam.0 != self.validation_number {
+            return;
+        }
+        let generation = lparam.0 as usize;
+        if !self.state.pointer_capture.has_pending_cancel(generation) {
+            return;
+        }
+        let Some(mut callback) = self.state.callbacks.input.take() else {
+            self.post_pointer_cancel(generation);
+            return;
+        };
+        if let Some(reason) = self.state.pointer_capture.take_cancel(generation) {
+            callback(PlatformInput::PointerCancelled(PointerCancelEvent {
+                reason,
+            }));
+        }
+        self.state.callbacks.input.set(Some(callback));
+    }
+
     fn handle_xbutton_msg(
         &self,
         handle: HWND,
@@ -2035,5 +2082,129 @@ mod tests {
         let uia_root_objid = LPARAM(-25);
         assert_eq!(hidden_titlebar_getobject_result(true, client_objid), None);
         assert_eq!(hidden_titlebar_getobject_result(true, uia_root_objid), None);
+    }
+}
+
+#[cfg(test)]
+mod pointer_capture_tests {
+    use super::{CaptureReleaseReason, PointerCaptureState};
+    use gpui::PointerCancelReason;
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn pointer_cancel_from_another_window_cannot_end_the_new_capture() {
+        let generation = Rc::new(Cell::new(0));
+        let source = PointerCaptureState::new(generation.clone());
+        let target = PointerCaptureState::new(generation);
+        source.begin();
+        let old = source
+            .queue_cancel(PointerCancelReason::CaptureLost)
+            .expect("source capture");
+        target.begin();
+        assert!(source.take_cancel(old).is_none());
+        assert!(
+            source
+                .queue_cancel(PointerCancelReason::CaptureLost)
+                .is_none()
+        );
+        let new = target
+            .queue_cancel(PointerCancelReason::CancelMode)
+            .expect("target capture");
+        assert_eq!(
+            target.take_cancel(new),
+            Some(PointerCancelReason::CancelMode)
+        );
+    }
+
+    #[test]
+    fn pointer_cancel_capture_loss_is_delivered_once() {
+        let capture = PointerCaptureState::default();
+        capture.begin();
+        let generation = capture
+            .queue_cancel(PointerCancelReason::CaptureLost)
+            .expect("active capture");
+        assert!(
+            capture
+                .queue_cancel(PointerCancelReason::CancelMode)
+                .is_none()
+        );
+        assert_eq!(
+            capture.take_cancel(generation),
+            Some(PointerCancelReason::CaptureLost)
+        );
+        assert!(capture.take_cancel(generation).is_none());
+    }
+
+    #[test]
+    fn pointer_cancel_normal_release_and_native_handoff_do_not_cancel() {
+        for reason in [
+            CaptureReleaseReason::MouseUp,
+            CaptureReleaseReason::NativeDrag,
+        ] {
+            let capture = PointerCaptureState::default();
+            capture.begin();
+            let generation = capture
+                .queue_cancel(PointerCancelReason::CaptureLost)
+                .expect("active capture");
+            {
+                let _guard = capture.release(reason);
+                assert!(
+                    capture
+                        .queue_cancel(PointerCancelReason::CaptureLost)
+                        .is_none()
+                );
+            }
+            assert!(capture.take_cancel(generation).is_none());
+            assert!(
+                capture
+                    .queue_cancel(PointerCancelReason::CancelMode)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_cancel_old_message_cannot_cancel_a_new_gesture() {
+        let capture = PointerCaptureState::default();
+        capture.begin();
+        let old = capture
+            .queue_cancel(PointerCancelReason::CaptureLost)
+            .expect("first capture");
+        capture.begin();
+        let new = capture
+            .queue_cancel(PointerCancelReason::CancelMode)
+            .expect("second capture");
+        assert!(capture.take_cancel(old).is_none());
+        assert_eq!(
+            capture.take_cancel(new),
+            Some(PointerCancelReason::CancelMode)
+        );
+    }
+
+    #[test]
+    fn pointer_cancel_explicit_cancel_mode_preserves_queued_notification() {
+        let capture = PointerCaptureState::default();
+        capture.begin();
+        let generation = capture
+            .queue_cancel(PointerCancelReason::CancelMode)
+            .expect("active capture");
+        {
+            let _guard = capture.release(CaptureReleaseReason::Cancelled);
+            assert!(
+                capture
+                    .queue_cancel(PointerCancelReason::CaptureLost)
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            capture.take_cancel(generation),
+            Some(PointerCancelReason::CancelMode)
+        );
+        capture.begin();
+        assert!(
+            capture
+                .queue_cancel(PointerCancelReason::CaptureLost)
+                .is_some()
+        );
     }
 }
