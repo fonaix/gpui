@@ -12,6 +12,7 @@ mod file_promise;
 mod keyboard;
 mod pasteboard;
 mod quick_look;
+mod pointer_lock;
 mod system_notifications;
 
 use gpui_renderer_metal as renderer;

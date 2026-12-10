@@ -113,6 +113,20 @@ impl WindowsWindowInner {
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
+            WM_INPUT => {
+                let pointer_locked = self.state.pointer_lock.borrow().active();
+                if pointer_locked
+                    && let Some(delta) = crate::pointer_lock::relative_motion(lparam)
+                    && let Some(mut callback) = self.state.callbacks.input.take()
+                {
+                    callback(PlatformInput::PointerLock(PointerLockEvent::Motion {
+                        delta,
+                    }));
+                    self.state.callbacks.input.set(Some(callback));
+                }
+                // DefWindowProc must clean up foreground WM_INPUT allocations.
+                None
+            }
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
@@ -323,6 +337,9 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
+        if self.state.pointer_lock.borrow().active() {
+            return Some(0);
+        }
         self.start_tracking_mouse(handle, TME_LEAVE);
 
         if let Some((target, target_handle, position)) = self.internal_drag_target(handle, lparam) {

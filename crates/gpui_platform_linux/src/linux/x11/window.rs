@@ -912,6 +912,7 @@ pub(crate) struct X11Window(pub(super) X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
+        self.set_pointer_lock(false).log_err();
         let mut state = self.0.state.borrow_mut();
 
         if let Some(parent) = state.parent.as_ref() {

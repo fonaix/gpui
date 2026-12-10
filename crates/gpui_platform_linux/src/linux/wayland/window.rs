@@ -791,6 +791,8 @@ pub(crate) struct WaylandWindow(pub(super) WaylandWindowStatePtr);
 
 impl Drop for WaylandWindow {
     fn drop(&mut self) {
+        use gpui_util::ResultExt as _;
+        self.set_pointer_lock(false).log_err();
         self.0.frame_loop.set(FrameLoop::Parked);
 
         let mut state = self.0.state.borrow_mut();

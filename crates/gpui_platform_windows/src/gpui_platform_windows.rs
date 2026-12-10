@@ -14,6 +14,7 @@ mod external_drag_tests;
 mod keyboard;
 mod messages;
 mod platform;
+mod pointer_lock;
 mod system_notifications;
 mod system_settings;
 mod util;

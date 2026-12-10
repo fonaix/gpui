@@ -294,6 +294,7 @@ impl WindowsWindowState {
             a11y: A11yState::default(),
             mouse_position: Cell::new(Point::default()),
             pending_external_drag: RefCell::new(None),
+            pointer_lock: RefCell::new(crate::pointer_lock::PointerLock::default()),
         })
     }
 
@@ -1087,6 +1088,7 @@ impl Drop for WindowsWindow {
         if self.inner.destroyed.get() {
             return;
         }
+        self.inner.state.pointer_lock.borrow_mut().release();
         self.inner.drag_lifetime.borrow_mut().take();
         self.inner.unregister();
         // Hiding the HWND can report deactivation and visibility changes after
