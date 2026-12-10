@@ -8,6 +8,7 @@ mod display;
 mod display_link;
 mod drawable_request;
 mod events;
+mod file_promise;
 mod keyboard;
 mod pasteboard;
 mod quick_look;
