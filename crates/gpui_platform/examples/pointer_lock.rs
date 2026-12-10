@@ -81,7 +81,7 @@ fn main() {
         let results = Rc::new(RefCell::new(Results::default()));
         let observed = results.clone();
         let window = cx
-            .open_window(
+            .open_window_sync(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                         None,
