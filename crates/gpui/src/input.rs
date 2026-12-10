@@ -502,6 +502,45 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn platform_text_activity_includes_ime_and_paste_but_not_queries_or_model_edits(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::PlatformWindow as _;
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let sink = count.clone();
+        let _subscription = cx.update(|cx| {
+            cx.observe_input_activity(move |event| {
+                assert_eq!(event.kind, crate::InputActivityKind::Text);
+                sink.set(sink.get() + 1);
+            })
+        });
+        let window = cx.add_window(|_, cx| ConfigurationTestView {
+            focus_handle: cx.focus_handle(),
+            configuration: Default::default(),
+            accepts_text_input: true,
+        });
+        let view = window.root(cx).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.focus(&view.read(cx).focus_handle.clone(), cx);
+            window.draw(cx).clear(cx);
+            view.update(cx, |view, cx| {
+                view.replace_text_in_range(None, "model", window, cx)
+            });
+        })
+        .unwrap();
+        let mut platform = cx.test_window(window.into());
+        let mut handler = platform.take_input_handler().unwrap();
+        handler.selected_text_range(false);
+        handler.marked_text_range();
+        assert_eq!(count.get(), 0);
+        handler.replace_and_mark_text_in_range(None, "拼", None);
+        handler.replace_text_in_range(None, "拼音");
+        handler.paste(crate::ClipboardItem::new_string("paste".into()));
+        assert_eq!(count.get(), 3);
+        platform.set_input_handler(handler);
+    }
+
     struct ConfigurationTestView {
         focus_handle: FocusHandle,
         configuration: TextInputConfiguration,

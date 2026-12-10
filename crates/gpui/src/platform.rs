@@ -2655,7 +2655,13 @@ impl PlatformInputHandler {
 
     pub fn paste(&mut self, item: ClipboardItem) {
         self.cx
-            .update(|window, cx| self.handler.paste(item, window, cx))
+            .update(|window, cx| {
+                cx.report_input_activity(
+                    Window::window_handle(window).window_id(),
+                    crate::InputActivityKind::Text,
+                );
+                self.handler.paste(item, window, cx)
+            })
             .ok();
     }
 

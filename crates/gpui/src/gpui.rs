@@ -50,6 +50,7 @@ mod gestures;
 mod global;
 mod image_format;
 mod input;
+mod input_activity;
 mod inspector;
 mod interactive;
 mod key_dispatch;
