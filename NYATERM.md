@@ -1,5 +1,23 @@
 # NyaTerm standalone GPUI fork
 
+## Upstream synchronization (2026-12-13)
+
+Branch: `nyaterm`. Base: `zed-industries/gpui@5a8fc7705245321f2b099136710c4085c74b39ba`.
+Previous tip `5a6716f0292612565c41d8bb8e47f0eb9b18d23e` retained at `backup/nyaterm-20261213`.
+
+Handle pointer lock and cancellation alongside upstream touch events.
+Retain native overlay routing when replaying flat layers, native window
+registration and the virtual file drag backend. Upstream absolute path
+tests check the paths actually delivered to the platform.
+
+Rust 1.100.1, Linux x86_64: gpui, gpui_platform_linux, gpui_renderer_wgpu
+and gpui_scheduler library tests with gpui/test-support: 854 passed,
+11 ignored. Windows GNU x64 platform/D3D11 test compilation passed.
+Apple ARM64 platform test compilation passed with DOCS_RS=1 placeholder
+shaders. Native Windows/macOS behavior and Metal were not exercised.
+
+## Previous notes
+
 Branch: `nyaterm`. Upstream base: `zed-industries/gpui`
 `1ff0c269d9816775888a5d0bfba6e6e8a4472311` (GPUI 0.3.0).
 Migrated on 2026-12-10 from `nyakang/zed`

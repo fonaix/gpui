@@ -2367,6 +2367,7 @@ dependencies = [
  "gpui_http_client",
  "gpui_renderer_wgpu",
  "gpui_util",
+ "image",
  "libc",
  "log",
  "memmap2",
@@ -6747,7 +6748,7 @@ checksum = "083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac"
 [[package]]
 name = "xim-ctext"
 version = "0.3.0"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+source = "git+https://github.com/nyakang/xim-rs.git?rev=d422786a20d3da13e610ca8faec6b518dc008f5f#d422786a20d3da13e610ca8faec6b518dc008f5f"
 dependencies = [
  "encoding_rs",
 ]
@@ -6755,7 +6756,7 @@ dependencies = [
 [[package]]
 name = "xim-parser"
 version = "0.2.1"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+source = "git+https://github.com/nyakang/xim-rs.git?rev=d422786a20d3da13e610ca8faec6b518dc008f5f#d422786a20d3da13e610ca8faec6b518dc008f5f"
 dependencies = [
  "bitflags",
 ]
@@ -7022,7 +7023,7 @@ dependencies = [
 [[package]]
 name = "zed-xim"
 version = "0.4.0-zed"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+source = "git+https://github.com/nyakang/xim-rs.git?rev=d422786a20d3da13e610ca8faec6b518dc008f5f#d422786a20d3da13e610ca8faec6b518dc008f5f"
 dependencies = [
  "ahash",
  "hashbrown 0.14.5",
