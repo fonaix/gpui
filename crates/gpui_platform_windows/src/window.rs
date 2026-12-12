@@ -293,7 +293,6 @@ impl WindowsWindowState {
             direct_manipulation,
             a11y: A11yState::default(),
             mouse_position: Cell::new(Point::default()),
-            pending_external_drag: RefCell::new(None),
             pointer_lock: RefCell::new(crate::pointer_lock::PointerLock::default()),
         })
     }
