@@ -3,6 +3,8 @@
 ## Upstream synchronization (2026-12-14)
 
 Branch `nyaterm` rebased onto `zed-industries/gpui@b0c463b31c2548c3387f92b499a9b180a73968be`. Previous tip retained at `backup/nyaterm-20261214`. Preserve planar video, native drag, pointer lock and XIM across upstream shader and visibility changes. Linux GPUI, scheduler, WGPU and Linux platform library tests passed on rerun (890 passed, 11 ignored).
+Windows explicitly requests maximization on first show and preserves the pending state during early snapshots. Retry only when the launcher left a normal visible window. Windows GNU x64 platform and D3D11 test targets passed cargo check. Native Windows restart testing remains outstanding.
+
 
 ## Upstream synchronization (2026-12-13)
 

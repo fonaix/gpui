@@ -795,6 +795,15 @@ impl WindowsWindowInner {
         // SAFETY: The frame callback returned without closing this window.
         unsafe {
             let _ = ShowWindow(self.hwnd, show);
+            // STARTUPINFO can override the first ShowWindow command. Respect
+            // minimized launches and only correct an ordinary visible window.
+            if show == SW_SHOWMAXIMIZED
+                && IsWindowVisible(self.hwnd).as_bool()
+                && !IsIconic(self.hwnd).as_bool()
+                && !IsZoomed(self.hwnd).as_bool()
+            {
+                let _ = ShowWindow(self.hwnd, SW_SHOWMAXIMIZED);
+            }
         }
         if self.is_registered() {
             self.state.sync_after_placement();
