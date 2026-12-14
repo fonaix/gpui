@@ -1,5 +1,15 @@
 # NyaTerm standalone GPUI fork
 
+## X11 file drops (NyaTerm #1088)
+
+Deepin File Manager advertises a plain text application label before the file
+URIs. Prefer `text/uri-list` for both inline XdndEnter offers and XdndTypeList
+properties. Preserve the first supported text type when the URI list is absent.
+
+Linux x86_64, Rust 1.100.1. The preference regression failed with the old
+first-match rule. All 82 tests passed with
+`cargo +stable test -p gpui_platform_linux --lib --features gpui/test-support --locked -- --test-threads=1`.
+
 ## Upstream synchronization (2026-12-14)
 
 Branch `nyaterm` rebased onto `zed-industries/gpui@b0c463b31c2548c3387f92b499a9b180a73968be`. Previous tip retained at `backup/nyaterm-20261214`. Preserve planar video, native drag, pointer lock and XIM across upstream shader and visibility changes. Linux GPUI, scheduler, WGPU and Linux platform library tests passed on rerun (890 passed, 11 ignored).

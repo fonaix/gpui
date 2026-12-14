@@ -3244,3 +3244,55 @@ mod tests {
         assert_eq!(key_event_state.key_get_utf8(space), " ");
     }
 }
+
+#[cfg(test)]
+mod xdnd_tests {
+    use super::{XcbAtoms, xdnd_preferred_type};
+
+    fn atoms() -> XcbAtoms {
+        XcbAtoms {
+            TEXT: 1,
+            STRING: 2,
+            UTF8_STRING: 3,
+            TEXT_PLAIN: 4,
+            TEXT_PLAIN_UTF8: 5,
+            TextUriList: 6,
+            ..XcbAtoms::default()
+        }
+    }
+
+    #[test]
+    fn xdnd_prefers_file_uris_in_inline_and_extended_offers() {
+        let a = &atoms();
+        let inline = [a.TEXT_PLAIN, a.TextUriList, 0];
+        let deepin = [
+            a.TEXT_PLAIN,
+            a.UTF8_STRING,
+            a.STRING,
+            a.TEXT,
+            a.TextUriList,
+            7,
+        ];
+        assert_eq!(xdnd_preferred_type(inline, a), a.TextUriList);
+        assert_eq!(xdnd_preferred_type(deepin, a), a.TextUriList);
+        assert_eq!(
+            xdnd_preferred_type([a.TextUriList, a.TEXT, 0], a),
+            a.TextUriList
+        );
+    }
+
+    #[test]
+    fn xdnd_preserves_first_supported_text_fallback_and_ignores_unknown_types() {
+        let a = &atoms();
+        assert_eq!(
+            xdnd_preferred_type([7, a.STRING, a.TEXT_PLAIN_UTF8], a),
+            a.STRING
+        );
+        assert_eq!(
+            xdnd_preferred_type([a.TEXT_PLAIN_UTF8, a.TEXT], a),
+            a.TEXT_PLAIN_UTF8
+        );
+        assert_eq!(xdnd_preferred_type([7, 0, 0], a), 0);
+        assert_eq!(xdnd_preferred_type([], a), 0);
+    }
+}
