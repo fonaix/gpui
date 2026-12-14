@@ -8,7 +8,7 @@ use xim::{
 
 pub(super) const XIM_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub enum XimCallbackEvent {
+pub(crate) enum XimCallbackEvent {
     XimXEvent(Event),
     XimPreeditEvent(xproto::Window, String),
     XimCommitEvent(xproto::Window, String),
@@ -31,7 +31,7 @@ enum PendingRequest {
     Position(xproto::Window, u16, (i16, i16)),
 }
 
-pub struct XimHandler {
+pub(crate) struct XimHandler {
     im_id: Option<u16>,
     style: Option<InputStyle>,
     windows: BTreeMap<xproto::Window, InputContext>,
@@ -45,7 +45,7 @@ pub struct XimHandler {
 }
 
 impl XimHandler {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             im_id: None,
             style: None,

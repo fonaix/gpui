@@ -1,5 +1,9 @@
 # NyaTerm standalone GPUI fork
 
+## Upstream synchronization (2026-12-14)
+
+Branch `nyaterm` rebased onto `zed-industries/gpui@b0c463b31c2548c3387f92b499a9b180a73968be`. Previous tip retained at `backup/nyaterm-20261214`. Preserve planar video, native drag, pointer lock and XIM across upstream shader and visibility changes. Linux GPUI, scheduler, WGPU and Linux platform library tests passed on rerun (890 passed, 11 ignored).
+
 ## Upstream synchronization (2026-12-13)
 
 Branch: `nyaterm`. Base: `zed-industries/gpui@5a8fc7705245321f2b099136710c4085c74b39ba`.
