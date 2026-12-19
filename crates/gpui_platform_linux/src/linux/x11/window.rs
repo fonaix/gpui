@@ -1,4 +1,5 @@
 use anyhow::{Context as _, anyhow};
+use std::sync::Arc;
 use x11rb::connection::RequestConnection;
 
 use crate::linux::{ImeInput, X11ClientStatePtr};
@@ -315,6 +316,7 @@ pub(crate) struct X11WindowState {
     renderer: Option<WgpuRenderer>,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
+    external_drag_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     ime_focus: Option<gpui::FocusId>,
     appearance: WindowAppearance,
     background_appearance: WindowBackgroundAppearance,
@@ -872,6 +874,7 @@ impl X11WindowState {
                 renderer: Some(renderer),
                 atoms: *atoms,
                 input_handler: None,
+                ime_focus: None,
                 wm_state: WmState::default(),
                 // The window is not mapped until the client sees `MapNotify`.
                 visibility: WindowVisibility::Hidden,
@@ -1647,11 +1650,11 @@ impl PlatformWindow for X11Window {
         client.request_ime_position(self.0.x_window);
     }
 
-    fn text_input_state_changed(&self, change: TextInputStateChange) {
+    fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
         let client = self.0.state.borrow().client.clone();
         if matches!(
             change,
-            TextInputStateChange::FocusGained | TextInputStateChange::FocusLost
+            gpui::TextInputStateChange::FocusGained | gpui::TextInputStateChange::FocusLost
         ) {
             if let Some(client) = client.get_client() {
                 client.reset_ime();
@@ -1934,6 +1937,17 @@ impl PlatformWindow for X11Window {
         gpui::DrawOutcome::Presented
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::BgraImage> {
+        self.0
+            .state
+            .borrow_mut()
+            .renderer
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("X11 window renderer was released"))?
+            .render_to_image(scene)
+    }
+
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.0
             .state
@@ -2180,6 +2194,86 @@ impl PlatformWindow for X11Window {
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.0.state.borrow().renderer.as_ref()?.gpu_specs()
+    }
+
+    fn set_pointer_lock(&self, enabled: bool) -> anyhow::Result<()> {
+        let client = self.0.state.borrow().client.clone();
+        client.set_pointer_lock(self.0.x_window, enabled)
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        let client = self.0.state.borrow().client.clone();
+        client.is_pointer_locked(self.0.x_window)
+    }
+    fn can_start_external_drag(&self) -> bool {
+        true
+    }
+    fn start_external_drag(&self, payload: &gpui::ExternalDragPayload) -> bool {
+        let gpui::ExternalDragPayload::Files(paths) = payload else {
+            return false;
+        };
+        let paths = paths.clone();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Some(previous) = self
+            .0
+            .state
+            .borrow_mut()
+            .external_drag_cancel
+            .replace(cancelled.clone())
+        {
+            previous.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if self
+            .0
+            .xcb
+            .ungrab_pointer(x11rb::CURRENT_TIME)
+            .and_then(|cookie| {
+                drop(cookie);
+                self.0.xcb.flush()
+            })
+            .is_err()
+        {
+            return false;
+        }
+        let source = self.0.x_window;
+        let completion_cancelled = cancelled.clone();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        if std::thread::Builder::new()
+            .name("x11-file-drag".into())
+            .spawn(move || {
+                let result = super::file_drag::run(paths, source, cancelled);
+                if sender.send(result).is_err() {
+                    log::debug!("file drag source closed");
+                }
+            })
+            .is_err()
+        {
+            return false;
+        }
+        let this = self.0.clone();
+        self.0
+            .state
+            .borrow()
+            .executor
+            .spawn(async move {
+                match receiver.await {
+                    Ok(Ok(())) => {}
+                    _ => log::warn!("native X11 file drag failed"),
+                }
+                if !this
+                    .state
+                    .borrow()
+                    .external_drag_cancel
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &completion_cancelled))
+                {
+                    return;
+                }
+                this.state.borrow_mut().external_drag_cancel.take();
+                this.handle_input(gpui::PlatformInput::FileDrop(gpui::FileDropEvent::Ended));
+            })
+            .detach();
+        true
     }
 
     fn play_system_bell(&self) {

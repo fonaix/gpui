@@ -54,8 +54,8 @@ fn pending_dirty_regions_preserve_order_and_untouched_pixels() -> anyhow::Result
     });
     scene.finish();
     let image = renderer.render_scene_to_image(&scene, size(DevicePixels(3), DevicePixels(1)))?;
-    assert_eq!(image.get_pixel(0, 0).0, [0, 0, 255, 255]);
-    assert_eq!(image.get_pixel(1, 0).0, [0, 255, 0, 255]);
-    assert_eq!(image.get_pixel(2, 0).0, [0, 0, 0, 255]);
+    assert_eq!(image.pixels()[0], [255, 0, 0, 255]);
+    assert_eq!(image.pixels()[1], [0, 255, 0, 255]);
+    assert_eq!(image.pixels()[2], [0, 0, 0, 255]);
     Ok(())
 }

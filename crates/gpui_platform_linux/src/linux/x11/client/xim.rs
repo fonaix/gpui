@@ -217,7 +217,7 @@ impl X11Client {
                 .and_then(|id| state.windows.get(&id).map(|window| window.window.clone()))
         };
         if let Some(window) = window {
-            window.handle_ime_delete();
+            window.handle_ime(crate::linux::ImeInput::DeleteText);
         }
     }
 

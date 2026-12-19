@@ -276,6 +276,9 @@ impl WgpuAtlas {
 }
 
 impl PlatformAtlas for WgpuAtlas {
+    fn supports_video_textures(&self) -> bool {
+        true
+    }
     fn get_or_insert_svg_with(
         &self,
         key: gpui::RenderSvgParams,
@@ -302,11 +305,13 @@ impl PlatformAtlas for WgpuAtlas {
         size: Size<DevicePixels>,
         bytes: OwnedTextureBytes,
     ) -> Result<Option<AtlasTile>> {
-        self.state.lock().get_or_insert_owned(key, size, bytes)
+        self.state
+            .borrow_mut()
+            .get_or_insert_owned(key, size, bytes)
     }
 
     fn update_owned_batch(&self, key: &AtlasKey, updates: Vec<DynamicTextureUpdate>) -> Result<()> {
-        let mut lock = self.state.lock();
+        let mut lock = self.state.borrow_mut();
         let tile = lock.tile(key).context("atlas tile was not found")?;
         for update in &updates {
             validate_update(
@@ -403,7 +408,7 @@ impl PlatformAtlas for WgpuAtlas {
         bytes: &[u8],
         bytes_per_row: u32,
     ) -> Result<()> {
-        let mut lock = self.state.lock();
+        let mut lock = self.state.borrow_mut();
         let tile = lock.tile(key).context("atlas tile was not found")?;
         validate_update(tile, bounds, bytes, bytes_per_row)?;
         let absolute = Bounds {
@@ -897,7 +902,7 @@ mod tests {
     use gpui::{ImageId, RenderImageParams};
     use std::sync::Arc;
 
-    fn test_device_and_queue() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    pub(super) fn test_device_and_queue() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
         let (_, _, device, queue) = test_device(None)?;
         Ok((Arc::new(device), Arc::new(queue)))
     }
@@ -1290,7 +1295,7 @@ mod owned_upload_tests {
         assert_eq!(
             atlas
                 .state
-                .lock()
+                .borrow()
                 .backend
                 .pending_uploads
                 .values()
@@ -1361,7 +1366,7 @@ mod owned_upload_tests {
                 )
                 .is_err()
         );
-        assert!(atlas.state.lock().backend.pending_uploads.is_empty());
+        assert!(atlas.state.borrow().backend.pending_uploads.is_empty());
         Ok(())
     }
 }

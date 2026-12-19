@@ -2094,6 +2094,15 @@ impl PlatformWindow for WaylandWindow {
         self.0.schedule_frame();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::BgraImage> {
+        self.borrow_mut()
+            .renderer
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Wayland window renderer was released"))?
+            .render_to_image(scene)
+    }
+
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.borrow()
             .renderer
@@ -2262,6 +2271,21 @@ impl PlatformWindow for WaylandWindow {
         self.borrow().renderer.as_ref()?.gpu_specs()
     }
 
+    fn set_pointer_lock(&self, enabled: bool) -> anyhow::Result<()> {
+        let (client, surface) = {
+            let state = self.borrow();
+            (state.client.clone(), state.surface.clone())
+        };
+        client.set_pointer_lock(&surface, enabled)
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        let (client, surface) = {
+            let state = self.borrow();
+            (state.client.clone(), state.surface.id())
+        };
+        client.is_pointer_locked(&surface)
+    }
     fn play_system_bell(&self) {
         let state = self.borrow();
         let surface = if state.surface_state.toplevel().is_some() {

@@ -1567,42 +1567,10 @@ impl X11Client {
     }
 
     fn xim_handle_preedit(&self, window: xproto::Window, text: String) -> Option<()> {
-        let Some(window) = self.get_window(window) else {
-            log::error!("bug: Failed to get window for XIM preedit");
-            return None;
-        };
-
-        let mut state = self.0.borrow_mut();
-        let (mut ximc, xim_handler) = state.take_xim()?;
-        state.composing = !text.is_empty();
-        drop(state);
+        let window = self.get_window(window)?;
+        self.0.borrow_mut().composing = !text.is_empty();
         window.handle_ime(ImeInput::SetMarkedText(text, None));
-
-        if let Some(scaled_area) = window.get_ime_area() {
-            let ic_attributes = ximc
-                .build_ic_attributes()
-                .push(
-                    xim::AttributeName::InputStyle,
-                    xim::InputStyle::PREEDIT_CALLBACKS,
-                )
-                .push(xim::AttributeName::ClientWindow, xim_handler.window)
-                .push(xim::AttributeName::FocusWindow, xim_handler.window)
-                .nested_list(xim::AttributeName::PreeditAttributes, |b| {
-                    b.push(
-                        xim::AttributeName::SpotLocation,
-                        xim::Point {
-                            x: u32::from(scaled_area.origin.x + scaled_area.size.width) as i16,
-                            y: u32::from(scaled_area.origin.y + scaled_area.size.height) as i16,
-                        },
-                    );
-                })
-                .build();
-            ximc.set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
-                .ok();
-        }
-        let mut state = self.0.borrow_mut();
-        state.restore_xim(ximc, xim_handler);
-        drop(state);
+        self.0.borrow_mut().xim.request_position();
         Some(())
     }
 
@@ -3247,7 +3215,20 @@ mod tests {
 
 #[cfg(test)]
 mod xdnd_tests {
-    use super::{XcbAtoms, xdnd_preferred_type};
+    use super::XcbAtoms;
+    fn xdnd_preferred_type(offered: impl IntoIterator<Item = u32>, atoms: &XcbAtoms) -> u32 {
+        super::xdnd_preferred_atom(
+            offered,
+            atoms.TextUriList,
+            &[
+                atoms.TEXT,
+                atoms.STRING,
+                atoms.UTF8_STRING,
+                atoms.TEXT_PLAIN,
+                atoms.TEXT_PLAIN_UTF8,
+            ],
+        )
+    }
 
     fn atoms() -> XcbAtoms {
         XcbAtoms {

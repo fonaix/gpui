@@ -1113,6 +1113,52 @@ impl WgpuRenderer {
         }
     }
 
+    /// Renders with the native window's atlas and pipelines, outside timed presentation.
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
+    pub fn render_to_image(&mut self, scene: &Scene) -> anyhow::Result<gpui::BgraImage> {
+        anyhow::ensure!(
+            !self.device_lost(),
+            "GPU device was lost before texture readback"
+        );
+        let size = self.viewport_size();
+        let core = self
+            .core_mut()
+            .ok_or_else(|| anyhow::anyhow!("window renderer was released"))?;
+        anyhow::ensure!(
+            matches!(
+                core.target_format,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            ),
+            "unsupported window readback format"
+        );
+        let texture = core
+            .resources
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("window_readback_target"),
+                size: wgpu::Extent3d {
+                    width: size.width.0 as u32,
+                    height: size.height.0 as u32,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: core.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT, None)?;
+        let image = core.read_texture_image(&texture)?;
+        anyhow::ensure!(
+            !self.device_lost(),
+            "GPU device was lost during texture readback"
+        );
+        Ok(image)
+    }
+
     pub fn sprite_atlas(&self) -> &Rc<WgpuAtlas> {
         &self.atlas
     }
@@ -2694,12 +2740,9 @@ impl WgpuHeadlessRenderer {
     }
 }
 
-#[cfg(all(
-    not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
-))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 impl WgpuRendererCore {
-    fn read_texture_image(&mut self, texture: &wgpu::Texture) -> anyhow::Result<image::RgbaImage> {
+    fn read_texture_image(&mut self, texture: &wgpu::Texture) -> anyhow::Result<gpui::BgraImage> {
         let width = texture.width();
         let height = texture.height();
         let bytes_per_row = width
@@ -2790,7 +2833,7 @@ impl WgpuRendererCore {
         drop(mapped_data);
         readback_buffer.unmap();
 
-        if self.core.target_format == wgpu::TextureFormat::Rgba8Unorm {
+        if self.target_format == wgpu::TextureFormat::Rgba8Unorm {
             for pixel in pixels.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }
