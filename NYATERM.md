@@ -1,5 +1,31 @@
 # NyaTerm standalone GPUI fork
 
+## Upstream synchronization (2026-12-20)
+
+Rebased the nyaterm series from zed-industries/gpui@b0c463b31c2548c3387f92b499a9b180a73968be
+onto zed-industries/gpui@b3503fcd910f715554969a4750b737d0d81e1654. The previous
+tip 479d46bf8272153646a8c8aad76990e31e9567a6 remains at backup/nyaterm-20261220.
+
+* Use upstream demand-driven Windows vsync, window registry, X11 URI
+  preference and accessibility undo log. Delay disabling the modal owner
+  until native window creation and drop registration succeed.
+* Keep open_window_sync, input activity, capture cancellation, typed drag
+  handoff, native file transfers, pointer lock, XIM, mutable textures and
+  planar video. Adapt deferred overlays to frame records. Only windows
+  hosting native children retain separate layer operations.
+* Reviewed git range-diff against the previous series. Tested with Rust
+  1.100.1 on Windows x64. GPUI library tests passed (832 passed, 3 ignored)
+  and D3D11 passed including the planar video test with test-support.
+  The combined Windows platform suite stalled in native window tests.
+  Running each test in a fresh process passed (155 active tests passed,
+  2 ignored entries). NyaTerm Debug
+  startup, minimize and restore exercised the new scheduling path.
+* Cross-checked Linux x64 X11, Wayland and WGPU test targets and macOS
+  arm64 platform and Metal test targets using cargo check --tests with
+  test-support (runtime_shaders on macOS). Native Linux and macOS runtime
+  validation remains outstanding.
+
+
 ## X11 file drops (NyaTerm #1088)
 
 Deepin File Manager advertises a plain text application label before the file

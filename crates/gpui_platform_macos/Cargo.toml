@@ -24,6 +24,11 @@ path = "tests/native/main.rs"
 harness = false
 
 [[test]]
+name = "accessibility_lifecycle"
+harness = false
+required-features = ["test-support"]
+
+[[test]]
 name = "display_link_lifecycle"
 harness = false
 required-features = ["test-support"]
@@ -31,7 +36,7 @@ required-features = ["test-support"]
 [features]
 default = ["gpui/default"]
 bench-support = ["gpui/bench-support", "headless-renderer", "gpui_renderer_metal/bench-support"]
-test-support = ["gpui/test-support", "headless-renderer", "gpui_renderer_metal/test-support"]
+test-support = ["gpui_platform_apple/test-support", "gpui/test-support", "headless-renderer", "gpui_renderer_metal/test-support"]
 headless-renderer = ["gpui/headless-renderer", "gpui_renderer_metal/headless-renderer"]
 runtime_shaders = ["gpui_renderer_metal/runtime_shaders"]
 font-kit = ["gpui_platform_apple/font-kit"]

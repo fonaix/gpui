@@ -1602,7 +1602,10 @@ impl Drop for MacWindow {
         // a cycle the delegate/`frame_source` teardown below cannot break. Drop
         // the adapter here so the native view, its `CAMetalLayer` and the
         // renderer's command queue are actually released with the window.
-        drop(this.accesskit_adapter.take());
+        this.closed.store(true, Ordering::Release);
+        this.request_frame_callback.take();
+        this.pointer_lock.take();
+        drop(this.accesskit.take());
         this.drawable.discard();
         this.renderer.destroy();
         let window = this.native_window;

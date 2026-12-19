@@ -129,6 +129,9 @@ struct MetalAtlasTextures {
 }
 
 impl PlatformAtlas for MetalAtlas {
+    fn supports_video_textures(&self) -> bool {
+        true
+    }
     fn get_or_insert_svg_with(
         &self,
         key: gpui::RenderSvgParams,
@@ -172,7 +175,7 @@ impl PlatformAtlas for MetalAtlas {
         bytes: &[u8],
         bytes_per_row: u32,
     ) -> Result<()> {
-        let lock = self.state.lock();
+        let lock = self.state.borrow_mut();
         let tile = lock.tile(key).context("atlas tile was not found")?;
         validate_update(tile, bounds, bytes, bytes_per_row)?;
         let absolute = Bounds {
