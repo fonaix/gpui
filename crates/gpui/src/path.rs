@@ -421,6 +421,41 @@ pub struct Path {
 }
 
 impl Path {
+    /// Returns a translated copy without rebuilding the path's contours.
+    pub fn translated(&self, offset: Point<Pixels>) -> Self {
+        let offset = point(offset.x.0, offset.y.0);
+        let curves = self
+            .curves
+            .iter()
+            .map(|curve| PathCurve {
+                p0: curve.p0 + offset,
+                p1: curve.p1 + offset,
+                ..*curve
+            })
+            .collect::<Vec<_>>();
+        Self {
+            curves: curves.into(),
+            even_odd: self.even_odd,
+        }
+    }
+
+    /// The logical bounds of the path's monotone contours.
+    pub fn bounds(&self) -> crate::Bounds<Pixels> {
+        let Some(first) = self.curves.first() else {
+            return crate::Bounds::default();
+        };
+        let mut min = first.p0;
+        let mut max = first.p0;
+        for curve in self.curves.iter() {
+            for p in [curve.p0, curve.p1] {
+                min.x = min.x.min(p.x);
+                min.y = min.y.min(p.y);
+                max.x = max.x.max(p.x);
+                max.y = max.y.max(p.y);
+            }
+        }
+        crate::Bounds::from_corners(point(px(min.x), px(min.y)), point(px(max.x), px(max.y)))
+    }
     fn from_curves(curves: Vec<PathCurve>, fill_rule: FillRule) -> Self {
         Self {
             curves: curves.into(),

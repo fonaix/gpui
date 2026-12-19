@@ -43,6 +43,7 @@ mod easing;
 mod element;
 mod elements;
 mod executor;
+mod file_promise;
 mod file_system;
 mod focus;
 mod geometry;
@@ -154,6 +155,7 @@ pub use assets::{
     ImageDecoder, ImageFrame, ImageId, ImageSource, ImgResourceLoader, RenderImage,
     RenderImageParams, RetainAllImageCache, RetainAllImageCacheProvider, retain_all,
 };
+pub use assets::{DynamicTexture, DynamicTextureId, VideoColorMatrix, VideoTexture};
 pub use atlas::{AtlasTextureId, AtlasTextureKind, AtlasTile, TileId};
 pub use color::{
     Background, ColorSpace, Hsla, LinearColorStop, Rgba, black, blue, checkerboard, green, hsla,
@@ -184,11 +186,13 @@ pub use elements::{
     UniformListFrameState, UniformListScrollHandle, UniformListScrollState, anchored, canvas,
     container_query, deferred, div, image_cache, img, list, svg, uniform_list,
 };
+pub use elements::{NativeOverlay, native_overlay};
 pub use executor::{
     BackgroundExecutor, DedicatedBuilder, DedicatedExecutor, FallibleTask, ForegroundExecutor,
     Instant, Priority, SchedulerLocalExecutor, SendForegroundExecutor, Task, TaskExt,
     ThreadPriority, Timer,
 };
+pub use file_promise::{PromisedFileDescriptor, PromisedFileDragPayload, PromisedFileProvider};
 pub use focus::{FocusHandle, FocusId, WeakFocusHandle};
 pub use geometry::{
     AbsoluteLength, Along, Anchor, Axis, Bounds, BoundsRefinement, Corners, CornersRefinement,
@@ -208,11 +212,20 @@ pub use gpui_shared_string::SharedString;
 pub use gpui_util::arc_cow::ArcCow;
 pub use image_format::{ClipboardImagePreferences, ImageFormat, ImageFormatIter};
 pub use input::{ElementInputHandler, EntityInputHandler};
+pub use input_activity::{InputActivity, InputActivityKind};
 pub use inspector::InspectorElementId;
 #[cfg(any(feature = "inspector", debug_assertions))]
 pub use inspector::{Inspector, InspectorElementPath, InspectorRenderer, inspector_reflection};
 #[expect(deprecated)]
 pub use interactive::ScrollWheelEvent;
+pub use interactive::{PointerCancelEvent, PointerCancelReason, PointerLockEvent};
+pub use platform::{DynamicTextureUpdate, OwnedTextureBytes};
+pub use virtual_file::{
+    DeferredVirtualFileDragPayload, NativeFileDragEvent, NativeFileDragObserver,
+    NativeFileDragOutcome, VIRTUAL_FILE_CHUNK_SIZE, VirtualFileDescriptor, VirtualFileDragPayload,
+    VirtualFileProvider, VirtualFileStream, VirtualFileTreeProvider,
+};
+pub use window::NativeOverlayInput;
 
 /// A group identifier and its style refinement.
 #[deprecated(

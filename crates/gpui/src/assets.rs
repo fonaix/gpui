@@ -329,6 +329,24 @@ mod tests {
     }
 }
 
+/// A mutable BGRA8 texture stored in the platform sprite atlas.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct DynamicTexture {
+    pub(crate) id: DynamicTextureId,
+    pub(crate) size: Size<DevicePixels>,
+}
+
+impl DynamicTexture {
+    /// Texture dimensions in device pixels.
+    pub fn size(&self) -> Size<DevicePixels> {
+        self.size
+    }
+}
+
+/// Stable identity for a [`DynamicTexture`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct DynamicTextureId(pub usize);
+
 /// Mutable planar 8-bit I420 video, owned by the window which created it.
 #[derive(Clone, Copy, Debug)]
 pub struct VideoTexture {

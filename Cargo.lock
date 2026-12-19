@@ -2291,6 +2291,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "inventory",
  "libtest-mimic",
+ "log",
 ]
 
 [[package]]

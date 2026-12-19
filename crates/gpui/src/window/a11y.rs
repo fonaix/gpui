@@ -180,6 +180,7 @@ enum A11yUndo {
 
 /// State that a failed prepaint pass must restore before retrying.
 pub(super) struct A11yCheckpoint {
+    last_focus_without_node: Option<FocusId>,
     node_count: usize,
     parent_child_count: usize,
     stack_depth: usize,
@@ -289,6 +290,7 @@ impl A11y {
     pub(super) fn begin_transaction(&mut self) -> A11yCheckpoint {
         self.transaction_depth += 1;
         A11yCheckpoint {
+            last_focus_without_node: self.last_focus_without_node,
             node_count: self.nodes.all_nodes.len(),
             parent_child_count: self
                 .nodes
@@ -305,6 +307,7 @@ impl A11y {
     pub(super) fn rollback(&mut self, checkpoint: A11yCheckpoint) {
         // Drawable pushes and pops in pairs. All new nodes, including
         // synthetic children, have been completed by the time prepaint returns.
+        self.last_focus_without_node = checkpoint.last_focus_without_node;
         let nodes = &mut self.nodes;
         debug_assert_eq!(nodes.ids_stack.len(), checkpoint.stack_depth);
         for (id, _) in nodes.all_nodes.drain(checkpoint.node_count..) {
@@ -526,14 +529,6 @@ pub(crate) struct A11yNodeBuilder {
     node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
 }
 
-struct A11yNodeCheckpoint {
-    ids_stack: SmallVec<[NodeId; 16]>,
-    nodes_stack: SmallVec<[accesskit::Node; 16]>,
-    all_nodes_len: usize,
-    focus: Option<NodeId>,
-    active_descendant: Option<NodeId>,
-}
-
 impl A11yNodeBuilder {
     fn new() -> Self {
         Self {
@@ -546,37 +541,6 @@ impl A11yNodeBuilder {
             #[cfg(debug_assertions)]
             node_info: FxHashMap::default(),
         }
-    }
-
-    fn checkpoint(&self) -> A11yNodeCheckpoint {
-        // Completed nodes are immutable during prepaint. Only open ancestors
-        // need copies: adding a child or writing synthetic metadata mutates them.
-        A11yNodeCheckpoint {
-            ids_stack: self.ids_stack.clone(),
-            nodes_stack: self.nodes_stack.clone(),
-            all_nodes_len: self.all_nodes.len(),
-            focus: self.focus,
-            active_descendant: self.active_descendant,
-        }
-    }
-
-    fn rollback(&mut self, checkpoint: A11yNodeCheckpoint) {
-        // Every new node is either complete or still on the stack. Forget its
-        // identity before the retry so that real duplicate IDs remain errors.
-        for (id, _) in self.all_nodes.drain(checkpoint.all_nodes_len..) {
-            self.seen_ids.remove(&id);
-            #[cfg(debug_assertions)]
-            self.node_info.remove(&id);
-        }
-        for id in &self.ids_stack[checkpoint.ids_stack.len()..] {
-            self.seen_ids.remove(id);
-            #[cfg(debug_assertions)]
-            self.node_info.remove(id);
-        }
-        self.ids_stack = checkpoint.ids_stack;
-        self.nodes_stack = checkpoint.nodes_stack;
-        self.focus = checkpoint.focus;
-        self.active_descendant = checkpoint.active_descendant;
     }
 
     /// Records provenance for a node already pushed this frame. Debug builds only.

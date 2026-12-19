@@ -1027,6 +1027,15 @@ mod tests {
     }
 
     impl crate::PlatformAtlas for ImageUploadAtlas {
+        fn update(
+            &self,
+            _key: &AtlasKey,
+            _bounds: crate::Bounds<DevicePixels>,
+            _bytes: &[u8],
+            _bytes_per_row: u32,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("fixture does not support updates")
+        }
         fn max_texture_dimension(&self) -> DevicePixels {
             self.limit
                 .unwrap_or_else(|| self.atlas.max_texture_dimension())
@@ -1242,6 +1251,15 @@ mod tests {
     }
 
     impl crate::PlatformAtlas for FixedTextureBytesAtlas {
+        fn update(
+            &self,
+            _key: &AtlasKey,
+            _bounds: crate::Bounds<DevicePixels>,
+            _bytes: &[u8],
+            _bytes_per_row: u32,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("fixture does not support updates")
+        }
         fn get_or_insert_with<'a>(
             &self,
             key: AtlasKey,

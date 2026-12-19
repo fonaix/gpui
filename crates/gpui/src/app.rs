@@ -1025,6 +1025,8 @@ pub struct App {
 
     observers: SubscriberSet<EntityId, Handler>,
     event_listeners: SubscriberSet<EntityId, (TypeId, Listener)>,
+    pub(crate) input_activity_observers:
+        SingleSubscriberSet<crate::input_activity::InputActivityObserver>,
     keystroke_observers: SingleSubscriberSet<KeystrokeObserver>,
     keystroke_interceptors: SingleSubscriberSet<KeystrokeObserver>,
     keyboard_layout_observers: SingleSubscriberSet<Handler>,

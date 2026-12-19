@@ -794,7 +794,7 @@ impl FrameRecords {
             .push(PaintOperation::EndLayer);
     }
 
-    pub(crate) fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+    pub(crate) fn insert_primitive(&mut self, primitive: impl Into<Primitive>, overlay: bool) {
         let primitive = primitive.into();
         let clipped_bounds = primitive.clipped_bounds();
         if clipped_bounds.is_empty() {
@@ -808,13 +808,14 @@ impl FrameRecords {
         }
         self.records[current]
             .paint_operations
-            .push(PaintOperation::Primitive(primitive));
+            .push(PaintOperation::Primitive(primitive, overlay));
     }
 
     pub(crate) fn insert_animated_sprite(
         &mut self,
         sprite: MonochromeSprite,
         animation: SpriteAnimation,
+        overlay: bool,
     ) {
         let current = self.current;
         if let Some((record_id, layer)) = self.open_layers.last_mut()
@@ -824,7 +825,7 @@ impl FrameRecords {
         }
         self.records[current]
             .paint_operations
-            .push(PaintOperation::AnimatedSprite(sprite, animation));
+            .push(PaintOperation::AnimatedSprite(sprite, animation, overlay));
     }
 
     // --- Transaction checkpoint & rollback ---

@@ -1,3 +1,4 @@
+use crate::DynamicTextureId;
 mod app_menu;
 mod deprecated;
 mod keyboard;
@@ -628,6 +629,18 @@ pub trait Platform: 'static {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem);
+    /// Publish a repeatable native file copy source. Providers run off the UI thread.
+    fn write_file_clipboard(
+        &self,
+        _provider: Arc<dyn Fn() -> anyhow::Result<ExternalDragPayload> + Send + Sync>,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("native file clipboard is unavailable")
+    }
+
+    /// Changes whenever the system clipboard is replaced, including identical content.
+    fn clipboard_revision(&self) -> Option<u64> {
+        None
+    }
 
     /// Sets the order for choosing between representations of one clipboard image.
     fn set_clipboard_image_preferences(&self, _preferences: crate::ClipboardImagePreferences) {}
@@ -1468,6 +1481,29 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+    /// Enable transparent owned-window presentation above native child windows.
+    /// Unsupported platforms must report failure rather than hiding children.
+    fn set_native_child_surface_mode(&self, enabled: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(!enabled, "native child overlay presentation is unavailable");
+        Ok(())
+    }
+    /// Interactive client-coordinate regions of the transparent overlay.
+    fn set_native_overlay_regions(&self, _regions: &[Bounds<Pixels>]) {}
+    /// Observe a native child's original mouse-down before it is delivered.
+    /// This callback must not synthesize or replay the input to the child.
+    fn on_native_child_mouse_down(&self, _callback: Box<dyn FnMut(crate::MouseDownEvent)>) {}
+
+    /// Observe native child input without redispatching it through GPUI controls.
+    fn on_native_input_activity(&self, _callback: Box<dyn FnMut(crate::InputActivityKind)>) {}
+    /// Whether deferred virtual regular-file exports are implemented.
+    /// Whether the native receiver can supply a destination for promised files.
+    fn supports_file_promise_drag(&self) -> bool {
+        false
+    }
+
+    fn supports_virtual_file_drag(&self) -> bool {
+        false
+    }
 
     fn draw(&self, scene: &Scene) -> DrawOutcome;
     fn schedule_frame(&self) {}
@@ -2140,6 +2176,32 @@ pub struct AtlasEntry {
 
 #[expect(missing_docs)]
 pub trait PlatformAtlas {
+    fn supports_video_textures(&self) -> bool {
+        false
+    }
+    fn get_or_insert_owned(
+        &self,
+        key: AtlasKey,
+        size: Size<DevicePixels>,
+        bytes: OwnedTextureBytes,
+    ) -> Result<Option<AtlasTile>> {
+        self.get_or_insert_with(key, &mut || {
+            Ok(Some((size, Cow::Borrowed(bytes.as_ref().as_ref()))))
+        })
+    }
+
+    fn update_owned_batch(&self, key: &AtlasKey, updates: Vec<DynamicTextureUpdate>) -> Result<()> {
+        for update in updates {
+            self.update(
+                key,
+                update.bounds,
+                update.bytes.as_ref().as_ref(),
+                update.bytes_per_row,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Maximum supported tile width or height, in device pixels.
     fn max_texture_dimension(&self) -> DevicePixels {
         DevicePixels(i32::MAX)
@@ -2257,7 +2319,7 @@ impl<Backend> AtlasState<Backend> {
     }
 
     pub fn tile(&self, key: &AtlasKey) -> Option<AtlasTile> {
-        self.tiles_by_key.get(key).copied()
+        self.tiles_by_key.get(key).map(|entry| entry.tile)
     }
 
     pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
@@ -2328,7 +2390,7 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
         bytes: OwnedTextureBytes,
     ) -> Result<Option<AtlasTile>> {
         match self.tiles_by_key.entry(key) {
-            Entry::Occupied(entry) => Ok(Some(*entry.get())),
+            Entry::Occupied(entry) => Ok(Some(entry.get().tile)),
             Entry::Vacant(entry) => {
                 let tile = self.backend.insert_owned(
                     entry.key().texture_kind(),
@@ -2341,7 +2403,10 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
                     size,
                     bytes,
                 )?;
-                entry.insert(tile);
+                entry.insert(AtlasEntry {
+                    tile,
+                    svg_size: None,
+                });
                 Ok(Some(tile))
             }
         }
@@ -2487,7 +2552,10 @@ impl PlatformAtlas for HeadlessAtlas {
         bytes: &[u8],
         bytes_per_row: u32,
     ) -> Result<()> {
-        anyhow::ensure!(self.state.lock().contains(key), "atlas tile was not found");
+        anyhow::ensure!(
+            self.state.borrow().contains(key),
+            "atlas tile was not found"
+        );
         anyhow::ensure!(
             bounds.size.width.0 > 0
                 && bounds.size.height.0 > 0
@@ -2623,6 +2691,10 @@ impl PlatformInputHandler {
     pub fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str) {
         self.cx
             .update(|window, cx| {
+                cx.report_input_activity(
+                    Window::window_handle(window).window_id(),
+                    crate::InputActivityKind::Text,
+                );
                 hide_cursor_for_text_input(text, cx);
                 self.handler
                     .replace_text_in_range(replacement_range, text, window, cx);
@@ -2646,6 +2718,10 @@ impl PlatformInputHandler {
     ) {
         self.cx
             .update(|window, cx| {
+                cx.report_input_activity(
+                    Window::window_handle(window).window_id(),
+                    crate::InputActivityKind::Text,
+                );
                 hide_cursor_for_text_input(new_text, cx);
                 self.handler.replace_and_mark_text_in_range(
                     range_utf16,
@@ -4366,4 +4442,18 @@ mod tests {
         assert_eq!(layout.left, [None, None, None]);
         assert_eq!(layout.right, [Some(WindowButton::Close), None, None]);
     }
+}
+
+/// Shared immutable upload storage; custom owners can retain allocation leases.
+pub type OwnedTextureBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// One validated subregion in an owned dynamic-texture upload batch.
+#[derive(Clone)]
+pub struct DynamicTextureUpdate {
+    /// Destination relative to the dynamic texture.
+    pub bounds: Bounds<DevicePixels>,
+    /// Immutable bytes retained through deferred platform submission.
+    pub bytes: OwnedTextureBytes,
+    /// Source stride, including any padding.
+    pub bytes_per_row: u32,
 }

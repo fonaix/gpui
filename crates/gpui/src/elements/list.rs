@@ -1762,7 +1762,7 @@ impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Height {
 mod test {
 
     use accesskit::Role;
-    use gpui::{FocusHandle, ScrollDelta, ScrollEvent, StatefulInteractiveElement};
+    use gpui::{FocusHandle, ScrollDelta, ScrollEvent};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 

@@ -38,6 +38,7 @@ use crate::{
     text_system::LineLayoutIndex,
     transparent_black,
 };
+use crate::{DynamicTexture, DynamicTextureId, MouseDownEvent};
 #[cfg(target_os = "macos")]
 use crate::{SystemWindowTab, SystemWindowTabController};
 
@@ -564,6 +565,9 @@ impl AnyMouseListener {
                     .hitbox
                     .as_ref()
                     .expect("listener registered without a hitbox");
+                if window.native_child_dispatch && hitbox.native_overlay_input.is_none() {
+                    return;
+                }
                 (listener.callback)(event, phase, hitbox, window, cx);
             }
         }
@@ -1014,7 +1018,8 @@ impl Frame {
         if self.records.is_at_root() {
             self.scene.insert_primitive(primitive);
         } else {
-            self.records.insert_primitive(primitive);
+            self.records
+                .insert_primitive(primitive, self.scene.native_overlay);
         }
     }
 
@@ -1027,7 +1032,8 @@ impl Frame {
         if self.records.is_at_root() {
             self.scene.insert_animated_sprite(sprite, animation);
         } else {
-            self.records.insert_animated_sprite(sprite, animation);
+            self.records
+                .insert_animated_sprite(sprite, animation, self.scene.native_overlay);
         }
     }
 
@@ -1128,6 +1134,9 @@ impl Frame {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
         self.records.hitboxes_rev(|hitbox| {
+            if hitbox.native_overlay_input == Some(NativeOverlayInput::Passive) {
+                return ControlFlow::Continue(());
+            }
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if bounds.contains(&position) {
                 hit_test.ids.push(hitbox.id);
@@ -1318,6 +1327,10 @@ pub struct Window {
     freed_records: FreedRecords,
     next_hitbox_id: HitboxId,
     native_views: Vec<std::rc::Weak<NativeViewState>>,
+    native_child_surface_mode: bool,
+    native_overlay_input: Option<NativeOverlayInput>,
+    native_child_dispatch: bool,
+    native_overlay_outside_down: Option<Box<dyn FnMut(&MouseDownEvent, &mut Window, &mut App)>>,
     next_native_view_id: NativeViewId,
     next_tooltip_id: TooltipId,
     tooltip_bounds: Option<TooltipBounds>,
@@ -2395,27 +2408,38 @@ impl Window {
             })
         });
         #[cfg(any(target_os = "windows", test, feature = "test-support"))]
-        {
+        // Native children may run a nested message loop while App is borrowed.
+        // The content-free observer does not borrow App or any Entity.
+        platform_window.on_native_input_activity({
+            let observers = cx.input_activity_observers.clone();
+            Box::new(move |kind| {
+                observers.retain(|callback| {
+                    callback(crate::InputActivity {
+                        window_id: handle.window_id(),
+                        kind,
+                    });
+                    true
+                });
+            })
+        });
+        platform_window.on_native_child_mouse_down({
             let mut cx = cx.to_async();
-            let hit_test = Box::new(move || {
+            Box::new(move |event| {
                 handle
-                    .update(&mut cx, |_, window, _cx| {
-                        for (area, hitbox_id) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(hitbox_id) {
-                                return Some(*area);
-                            }
-                        }
-                        None
+                    .update(&mut cx, |_, window, cx| {
+                        window.mouse_position = event.position;
+                        window.native_child_dispatch = true;
+                        cx.propagate();
+                        window.dispatch_mouse_event(&event, cx);
+                        window.native_child_dispatch = false;
                     })
-                    .with_context(|| {
-                        format!(
-                            "hit-testing window controls for window {:?}",
-                            handle.window_id()
-                        )
-                    })
-                    .log_err()
-                    .unwrap_or(None)
-            });
+                    .log_err();
+            })
+        });
+        let window_control_hit_test = Rc::new(Cell::new(None));
+        {
+            let test = window_control_hit_test.clone();
+            let hit_test = Box::new(move || test.get());
             cfg_select! {
                 target_os = "windows" => platform_window.on_hit_test_window_control(hit_test),
                 _ => {
@@ -2506,6 +2530,10 @@ impl Window {
             next_frame_callbacks,
             next_hitbox_id: HitboxId::FIRST,
             native_views: Vec::new(),
+            native_child_surface_mode: false,
+            native_overlay_input: None,
+            native_child_dispatch: false,
+            native_overlay_outside_down: None,
             next_native_view_id: NativeViewId::FIRST,
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
@@ -4054,6 +4082,9 @@ impl Window {
             self.rendered_frame.scene.finish();
         } else {
             self.rendered_frame.scene.clear();
+            self.rendered_frame
+                .scene
+                .record_native_layers(self.native_child_surface_mode);
             self.rendered_frame.tab_stops.clear();
         }
         self.rendered_frame
@@ -4062,6 +4093,7 @@ impl Window {
         self.rendered_frame
             .records
             .collect_window_control_hitboxes(&mut self.rendered_frame.window_control_hitboxes);
+        self.publish_window_control_hit_test(&self.rendered_frame.hit_test(self.mouse_position()));
         #[cfg(any(test, feature = "test-support"))]
         self.rendered_frame
             .records
@@ -4170,6 +4202,27 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = self.window_profiler.now();
+        if self.native_child_surface_mode {
+            let mut regions = Vec::new();
+            self.rendered_frame.records.hitboxes_rev(|hitbox| {
+                match hitbox.native_overlay_input {
+                    Some(NativeOverlayInput::Modal) => {
+                        regions.clear();
+                        regions.push(Bounds::new(Point::default(), self.viewport_size));
+                        return ControlFlow::Break(());
+                    }
+                    Some(NativeOverlayInput::Region) => {
+                        let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+                        if !bounds.is_empty() {
+                            regions.push(bounds);
+                        }
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            });
+            self.platform_window.set_native_overlay_regions(&regions);
+        }
         let outcome = self.platform_window.draw(&self.rendered_frame.scene);
         match outcome {
             crate::DrawOutcome::Presented => {
@@ -4226,9 +4279,9 @@ impl Window {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let previous_input = self.native_overlay_input.replace(input);
-        let previous_paint = self.next_frame.scene.set_native_overlay(true);
+        let previous_paint = self.rendered_frame.scene.set_native_overlay(true);
         let result = f(self);
-        self.next_frame.scene.set_native_overlay(previous_paint);
+        self.rendered_frame.scene.set_native_overlay(previous_paint);
         self.native_overlay_input = previous_input;
         result
     }
@@ -4355,7 +4408,11 @@ impl Window {
             });
             prompt_element = Some(element);
             self.prompt = Some(prompt);
-        } else if let Some(element) = cx.prepaint_drag_preview(self) {
+        } else if let Some(element) = self
+            .with_native_overlay(NativeOverlayInput::Passive, |window| {
+                cx.prepaint_drag_preview(window)
+            })
+        {
             active_drag_element = Some(element);
         } else {
             tooltip_element = self.prepaint_tooltip(cx);
@@ -4370,6 +4427,9 @@ impl Window {
         let paint_start = self.window_profiler.now();
         self.invalidator.set_phase(DrawPhase::Paint);
         self.rendered_frame.scene.clear();
+        self.rendered_frame
+            .scene
+            .record_native_layers(self.native_child_surface_mode);
         root_element.paint(self, cx);
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -4546,16 +4606,22 @@ impl Window {
                         .set_active_node(parent_node);
                     let layout_start = self.text_system.layout_index();
                     let record_id = self.rendered_frame.records.begin_standalone_prepaint();
+                    let input = self.rendered_frame.deferred_draws[draw_id].native_overlay_input;
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-                        window.with_rendered_view(current_view, |window| {
-                            window.with_rem_size(Some(rem_size), |window| {
-                                window.with_absolute_element_offset(absolute_offset, |window| {
-                                    window.with_content_mask(content_mask, |window| {
-                                        element.prepaint(window, cx);
-                                    });
+                        self.with_native_overlay(input, |window| {
+                            window.with_rendered_view(current_view, |window| {
+                                window.with_rem_size(Some(rem_size), |window| {
+                                    window.with_absolute_element_offset(
+                                        absolute_offset,
+                                        |window| {
+                                            window.with_content_mask(content_mask, |window| {
+                                                element.prepaint(window, cx);
+                                            });
+                                        },
+                                    );
                                 });
                             });
-                        });
+                        })
                     });
                     self.rendered_frame.records.end_record();
                     let prepaint_layouts = (
@@ -4624,17 +4690,20 @@ impl Window {
                     .dispatch_tree
                     .set_active_node(parent_node);
                 let layout_start = self.text_system.layout_index();
-                let accessed_entities = self.record_paint(record_id, |window| {
-                    let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-                        window.with_rendered_view(current_view, |window| {
-                            window.with_content_mask(content_mask, |window| {
-                                window.with_rem_size(Some(rem_size), |window| {
-                                    element.paint(window, cx);
+                let input = self.rendered_frame.deferred_draws[draw_id].native_overlay_input;
+                let accessed_entities = self.with_native_overlay(input, |window| {
+                    window.record_paint(record_id, |window| {
+                        let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
+                            window.with_rendered_view(current_view, |window| {
+                                window.with_content_mask(content_mask, |window| {
+                                    window.with_rem_size(Some(rem_size), |window| {
+                                        element.paint(window, cx);
+                                    });
                                 });
                             });
                         });
-                    });
-                    accessed_entities
+                        accessed_entities
+                    })
                 });
                 let paint_layouts = (
                     self.rendered_frame.records.generation(),
@@ -5750,6 +5819,10 @@ impl Window {
             self.sprite_atlas.as_ref(),
         )? {
             self.rendered_frame.insert_primitive(PolychromeSprite {
+                video_height: 0,
+                video_matrix: 0,
+                video_full_range: 0,
+                video_pad: 0,
                 order: 0,
                 pad: 0,
                 grayscale: false.into(),
@@ -5958,6 +6031,10 @@ impl Window {
         let opacity = self.element_opacity();
 
         self.rendered_frame.insert_primitive(PolychromeSprite {
+            video_height: 0,
+            video_matrix: 0,
+            video_full_range: 0,
+            video_pad: 0,
             order: 0,
             pad: 0,
             grayscale: grayscale.into(),
@@ -6056,7 +6133,7 @@ impl Window {
             .sprite_atlas
             .get_or_insert_with(crate::AtlasKey::VideoTexture(texture.id), &mut || Ok(None))?
             .context("video texture was removed")?;
-        self.next_frame.scene.insert_primitive(PolychromeSprite {
+        self.rendered_frame.insert_primitive(PolychromeSprite {
             order: 0,
             pad: 0,
             tile,
@@ -6184,7 +6261,7 @@ impl Window {
                 Ok(None)
             })?
             .context("dynamic texture was removed")?;
-        self.next_frame.scene.insert_primitive(PolychromeSprite {
+        self.rendered_frame.insert_primitive(PolychromeSprite {
             video_height: 0,
             video_matrix: 0,
             video_full_range: 0,
@@ -6695,6 +6772,7 @@ impl Window {
         mut listener: impl FnMut(&Event, DispatchPhase, &mut Window, &mut App) + 'static,
     ) {
         self.invalidator.debug_assert_paint();
+        let overlay_listener = self.native_overlay_input.is_some();
 
         self.rendered_frame
             .records
@@ -6702,6 +6780,9 @@ impl Window {
             .mouse_listeners
             .push(AnyMouseListener::Window(Box::new(
                 move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
+                    if window.native_child_dispatch && !overlay_listener {
+                        return;
+                    }
                     if let Some(event) = event.downcast_ref() {
                         listener(event, phase, window, cx)
                     }
@@ -6829,7 +6910,7 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
-        let internal_drag_was_active = cx.active_drag.is_some();
+        let internal_drag_was_active = cx.has_internal_drag();
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
@@ -7005,6 +7086,8 @@ impl Window {
             | PlatformInput::LongPress(_)
             | PlatformInput::TouchDrag(_)
             | PlatformInput::BackGesture(_)
+            | PlatformInput::PointerLock(_)
+            | PlatformInput::PointerCancelled(_)
             | PlatformInput::KeyDown(_) => true,
             PlatformInput::MouseExited(_)
             | PlatformInput::FileDrop(_)
@@ -7035,7 +7118,7 @@ impl Window {
         // is the last chance for drag listeners to see the pointer leave and reset their state.
         self.promote_external_drag_to_platform(&event, cx);
 
-        let internal_drag_is_active = cx.active_drag.is_some();
+        let internal_drag_is_active = cx.has_internal_drag();
         if internal_drag_is_active != internal_drag_was_active {
             self.platform_window
                 .set_internal_drag_active(internal_drag_is_active);
@@ -7230,34 +7313,40 @@ impl Window {
             self.rendered_frame
                 .window_control_hitboxes
                 .iter()
-                .find_map(|(area, hitbox)| hit_test.ids.contains(&hitbox.id).then_some(*area)),
+                .find_map(|(area, hitbox)| hit_test.ids.contains(hitbox).then_some(*area)),
         );
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         // An outside-press callback or a cursor change can synchronously send
         // WM_NCHITTEST. Publish against the completed frame before either call.
-        let hit_test = self.rendered_frame.hit_test(self.mouse_position());
-        self.publish_window_control_hit_test(&hit_test);
+        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        self.publish_window_control_hit_test(&self.mouse_hit_test);
         if self.native_child_surface_mode
             && let Some(event) = event.downcast_ref::<MouseDownEvent>()
         {
-            let inside = self.rendered_frame.hitboxes.iter().any(|hitbox| {
-                matches!(
+            let mut inside = false;
+            self.rendered_frame.records.hitboxes_rev(|hitbox| {
+                if matches!(
                     hitbox.native_overlay_input,
                     Some(NativeOverlayInput::Region | NativeOverlayInput::Modal)
                 ) && hitbox
                     .bounds
                     .intersect(&hitbox.content_mask.bounds)
                     .contains(&event.position)
+                {
+                    inside = true;
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
             });
             if !inside && let Some(mut callback) = self.native_overlay_outside_down.take() {
                 callback(event, self, cx);
                 self.native_overlay_outside_down = Some(callback);
+                self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+                self.publish_window_control_hit_test(&self.mouse_hit_test);
             }
         }
-        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
-        self.publish_window_control_hit_test(&self.mouse_hit_test);
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
@@ -7274,7 +7363,7 @@ impl Window {
         self.dispatch_mouse_listeners_capture(root, event, cx);
 
         // Bubble phase, where most normal handlers do their work.
-        if cx.is_propagating() {
+        if cx.is_propagating() && !self.native_child_dispatch {
             self.dispatch_mouse_listeners_bubble(root, event, cx);
         }
 
@@ -8689,6 +8778,9 @@ impl Window {
 
         self.invalidator.set_phase(DrawPhase::Paint);
         self.rendered_frame.scene.clear();
+        self.rendered_frame
+            .scene
+            .record_native_layers(self.native_child_surface_mode);
         let (request_layout_state, prepaint_state) = element.paint(self, cx);
         self.paint_deferred_draws(0..self.rendered_frame.active_deferred_draws.len(), cx);
         self.rendered_frame
@@ -8706,6 +8798,7 @@ impl Window {
         self.rendered_frame
             .records
             .collect_window_control_hitboxes(&mut self.rendered_frame.window_control_hitboxes);
+        self.publish_window_control_hit_test(&self.rendered_frame.hit_test(self.mouse_position()));
         self.rendered_frame
             .records
             .collect_debug_bounds(&mut self.rendered_frame.debug_bounds);
@@ -8724,6 +8817,9 @@ impl Window {
     #[cfg(test)]
     pub(crate) fn clear_painted_scene(&mut self) {
         self.rendered_frame.scene.clear();
+        self.rendered_frame
+            .scene
+            .record_native_layers(self.native_child_surface_mode);
     }
 
     #[cfg(test)]
@@ -9391,7 +9487,7 @@ mod dynamic_texture_allocation_tests {
 
 #[cfg(test)]
 mod tests {
-    use crate::prelude::FluentBuilder as _;
+    use crate::{PointerCancelEvent, PointerCancelReason, VisualTestContext, WindowControlArea};
     use std::{
         cell::{Cell, RefCell},
         path::PathBuf,
@@ -11409,7 +11505,8 @@ mod tests {
                     window.captured_hitbox = Some(
                         window
                             .rendered_frame
-                            .hitboxes
+                            .records
+                            .hitboxes()
                             .first()
                             .expect("view hitbox")
                             .id,
@@ -11494,7 +11591,7 @@ mod tests {
                 .to_platform_input(),
                 cx,
             );
-            assert!(cx.active_drag.is_some());
+            assert!(cx.has_internal_drag());
         })
         .unwrap();
 
@@ -11519,7 +11616,7 @@ mod tests {
                 .to_platform_input(),
                 cx,
             );
-            assert!(cx.active_drag.is_none());
+            assert!(!cx.has_active_drag());
         })
         .unwrap();
 
@@ -14371,13 +14468,13 @@ mod native_overlay_tests {
                 let viewport = Bounds::new(Point::default(), window.viewport_size());
                 let menu = Bounds::new(point(px(20.), px(20.)), size(px(80.), px(60.)));
                 let hitbox = |id, bounds, input| Hitbox {
-                    id: HitboxId(id),
+                    id: HitboxId::for_test(id),
                     bounds,
                     content_mask: ContentMask { bounds: viewport },
                     behavior: HitboxBehavior::BlockMouse,
                     native_overlay_input: input,
                 };
-                window.rendered_frame.hitboxes = vec![
+                window.rendered_frame.records.current().hitboxes = vec![
                     hitbox(1, viewport, None),
                     hitbox(2, menu, Some(NativeOverlayInput::Region)),
                     hitbox(3, viewport, Some(NativeOverlayInput::Passive)),
@@ -14388,7 +14485,7 @@ mod native_overlay_tests {
                         .hit_test(point(px(30.), px(30.)))
                         .ids
                         .as_slice(),
-                    &[HitboxId(2)]
+                    &[HitboxId::for_test(2)]
                 );
                 assert_eq!(
                     window
@@ -14396,20 +14493,21 @@ mod native_overlay_tests {
                         .hit_test(point(px(150.), px(150.)))
                         .ids
                         .as_slice(),
-                    &[HitboxId(1)]
+                    &[HitboxId::for_test(1)]
                 );
-                window.rendered_frame.hitboxes.push(hitbox(
-                    4,
-                    viewport,
-                    Some(NativeOverlayInput::Modal),
-                ));
+                window
+                    .rendered_frame
+                    .records
+                    .current()
+                    .hitboxes
+                    .push(hitbox(4, viewport, Some(NativeOverlayInput::Modal)));
                 assert_eq!(
                     window
                         .rendered_frame
                         .hit_test(point(px(150.), px(150.)))
                         .ids
                         .as_slice(),
-                    &[HitboxId(4)]
+                    &[HitboxId::for_test(4)]
                 );
             })
             .unwrap();
@@ -14430,22 +14528,27 @@ mod native_overlay_tests {
                     closed.set(1);
                 });
                 let clicked = order.clone();
-                window.rendered_frame.mouse_listeners.push(Some(Box::new(
-                    move |_, phase, _, _| {
-                        if phase == DispatchPhase::Bubble {
-                            assert_eq!(clicked.get(), 1);
-                            clicked.set(2);
-                        }
-                    },
-                )));
-                cx.propagate_event = true;
+                window
+                    .rendered_frame
+                    .records
+                    .current()
+                    .mouse_listeners
+                    .push(super::AnyMouseListener::Window(Box::new(
+                        move |_, phase, _, _| {
+                            if phase == DispatchPhase::Bubble {
+                                assert_eq!(clicked.get(), 1);
+                                clicked.set(2);
+                            }
+                        },
+                    )));
+                cx.propagate();
                 window.dispatch_mouse_event(&MouseDownEvent::default(), cx);
                 assert_eq!(order.get(), 2);
                 // Native child already owns the original press. Observe dismissal
                 // without delivering a second GPUI bubble or replaying a Win32 event.
                 order.set(0);
                 window.native_child_dispatch = true;
-                cx.propagate_event = true;
+                cx.propagate();
                 window.dispatch_mouse_event(&MouseDownEvent::default(), cx);
                 assert_eq!(order.get(), 1);
             })

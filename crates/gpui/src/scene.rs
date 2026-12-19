@@ -79,6 +79,10 @@ struct Layer {
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    pub(crate) native_overlay: bool,
+    // Only native-child windows need a second pass to split the two surfaces.
+    native_operations: Option<Vec<PaintOperation>>,
+    animation_elapsed: Option<Duration>,
     /// Transient buffer holding primitives only while nested layers are open.
     layer_primitives: Vec<Primitive>,
     primitive_bounds: BoundsTree,
@@ -103,7 +107,17 @@ pub struct Scene {
 
 #[expect(missing_docs)]
 impl Scene {
+    pub(crate) fn record_native_layers(&mut self, enabled: bool) {
+        if enabled {
+            self.native_operations.get_or_insert_with(Vec::new).clear();
+        } else {
+            self.native_operations = None;
+        }
+    }
     pub fn clear(&mut self) {
+        if let Some(ops) = &mut self.native_operations {
+            ops.clear();
+        }
         self.layer_primitives.clear();
         self.native_view_paint_order.clear();
         self.primitive_bounds.clear();
@@ -165,6 +179,9 @@ impl Scene {
     }
 
     pub fn push_layer(&mut self) {
+        if let Some(ops) = &mut self.native_operations {
+            ops.push(PaintOperation::StartLayer);
+        }
         self.layer_stack.push(self.layers.len());
         self.layers.push_back(Layer {
             primitives: SmallVec::new(),
@@ -176,6 +193,9 @@ impl Scene {
     }
 
     pub fn pop_layer(&mut self) {
+        if let Some(ops) = &mut self.native_operations {
+            ops.push(PaintOperation::EndLayer);
+        }
         self.layer_stack.pop();
         if self.layer_stack.is_empty() {
             let layer_primitives = std::mem::take(&mut self.layer_primitives);
@@ -258,6 +278,12 @@ impl Scene {
             return false;
         }
 
+        if let Some(ops) = &mut self.native_operations {
+            ops.push(PaintOperation::Primitive(
+                primitive.as_ref().clone(),
+                self.native_overlay,
+            ));
+        }
         let kind = primitive.kind();
         if let Primitive::NativeView(native_view) = primitive.as_ref()
             && !self
@@ -331,17 +357,23 @@ impl Scene {
     ) {
         while let [operation, rest @ ..] = operations {
             match operation {
-                PaintOperation::Primitive(primitive) => {
+                PaintOperation::Primitive(primitive, overlay) => {
+                    let previous = self.native_overlay;
+                    self.native_overlay |= overlay;
                     self.try_insert_primitive(Cow::Borrowed(primitive));
+                    self.native_overlay = previous;
                     operations = rest;
                 }
-                PaintOperation::AnimatedSprite(sprite, animation) => {
+                PaintOperation::AnimatedSprite(sprite, animation, overlay) => {
+                    let previous = self.native_overlay;
+                    self.native_overlay |= overlay;
                     self.insert_animated_sprite(*sprite, *animation);
+                    self.native_overlay = previous;
                     operations = rest;
                 }
                 PaintOperation::FlatLayer(header) => {
                     let body_len = header.len as usize;
-                    if self.layer_stack.is_empty() {
+                    if self.layer_stack.is_empty() && self.native_operations.is_none() {
                         if body_len > 0 {
                             let order = self.primitive_bounds.insert(
                                 header.bounds,
@@ -349,7 +381,7 @@ impl Scene {
                                 header.max_shared_kind,
                             );
                             for op in &rest[..body_len] {
-                                if let PaintOperation::Primitive(primitive) = op {
+                                if let PaintOperation::Primitive(primitive, _) = op {
                                     self.push_primitive(primitive, order);
                                 }
                             }
@@ -385,6 +417,13 @@ impl Scene {
         sprite.animation = SpriteAnimationId(self.animations.len() as u32);
         animation.base_color = sprite.color;
         if self.try_insert_primitive(Cow::Owned(sprite.into())) {
+            if let Some(last) = self
+                .native_operations
+                .as_mut()
+                .and_then(|ops| ops.last_mut())
+            {
+                *last = PaintOperation::AnimatedSprite(sprite, animation, self.native_overlay);
+            }
             self.animations.push(animation);
         }
     }
@@ -400,7 +439,7 @@ impl Scene {
     pub fn native_child_layers(&self) -> (Scene, Scene) {
         let mut owner = Scene::default();
         let mut overlay = Scene::default();
-        for operation in &self.paint_operations {
+        for operation in self.native_operations.as_deref().unwrap_or_default() {
             match operation {
                 PaintOperation::Primitive(primitive, on_overlay) => {
                     let target = if *on_overlay {
@@ -408,15 +447,20 @@ impl Scene {
                     } else {
                         &mut owner
                     };
-                    if let Primitive::MonochromeSprite(sprite) = primitive
-                        && let Some(animation) = self.animations.get(sprite.animation.0 as usize)
-                    {
-                        target.insert_animated_sprite(*sprite, *animation);
-                    } else {
-                        target.insert_primitive(primitive.clone());
-                    }
+                    target.insert_primitive(primitive.clone());
                 }
-                PaintOperation::StartLayer(_) => {
+                PaintOperation::AnimatedSprite(sprite, animation, on_overlay) => {
+                    let target = if *on_overlay {
+                        &mut overlay
+                    } else {
+                        &mut owner
+                    };
+                    target.insert_animated_sprite(*sprite, *animation);
+                }
+                PaintOperation::Child(_) | PaintOperation::FlatLayer(_) => {
+                    unreachable!("native layers contain only resolved primitives")
+                }
+                PaintOperation::StartLayer => {
                     owner.push_layer();
                     overlay.push_layer();
                 }
@@ -626,8 +670,8 @@ pub(crate) struct FlatLayerHeader {
 
 #[derive(Clone)]
 pub(crate) enum PaintOperation<C = ()> {
-    Primitive(Primitive),
-    AnimatedSprite(MonochromeSprite, SpriteAnimation),
+    Primitive(Primitive, bool),
+    AnimatedSprite(MonochromeSprite, SpriteAnimation, bool),
     StartLayer,
     FlatLayer(FlatLayerHeader),
     EndLayer,
@@ -1124,6 +1168,7 @@ mod native_overlay_tests {
     #[test]
     fn cached_primitives_keep_their_surface_and_layer_order() {
         let mut first = Scene::default();
+        first.record_native_layers(true);
         first.insert_primitive(quad(0.));
         first.push_layer();
         let previous = first.set_native_overlay(true);
@@ -1132,7 +1177,11 @@ mod native_overlay_tests {
         first.pop_layer();
         first.insert_primitive(quad(15.));
         let mut cached = Scene::default();
-        cached.replay(0..first.len(), &first);
+        cached.record_native_layers(true);
+        cached.replay_operations(
+            first.native_operations.as_ref().unwrap(),
+            &mut |_, _| unreachable!(),
+        );
         cached.finish();
         for scene in [&first, &cached] {
             let (base, overlay) = scene.native_child_layers();
@@ -1145,14 +1194,15 @@ mod native_overlay_tests {
 
     #[test]
     fn split_and_replayed_scenes_keep_sprite_animations() {
+        use super::SpriteAnimation;
         use crate::{
-            AtlasTextureId, AtlasTextureKind, AtlasTile, MonochromeSprite, SpriteAnimation,
-            SpriteAnimationId, TileId, TimedTransformation, Transformation, TransformationMatrix,
-            hsla, px,
+            AtlasTextureId, AtlasTextureKind, AtlasTile, MonochromeSprite, SpriteAnimationId,
+            TileId, TimedTransformation, Transformation, TransformationMatrix, hsla, px,
         };
         use std::time::Duration;
 
         let mut scene = Scene::default();
+        scene.record_native_layers(true);
         for overlay in [false, true] {
             scene.set_native_overlay(overlay);
             scene.insert_animated_sprite(
@@ -1182,7 +1232,11 @@ mod native_overlay_tests {
             );
         }
         let mut cached = Scene::default();
-        cached.replay(0..scene.len(), &scene);
+        cached.record_native_layers(true);
+        cached.replay_operations(
+            scene.native_operations.as_ref().unwrap(),
+            &mut |_, _| unreachable!(),
+        );
         cached.finish();
         cached.advance_animations(Duration::from_millis(500));
         let (mut owner, mut overlay) = cached.native_child_layers();
@@ -1197,10 +1251,15 @@ mod native_overlay_tests {
     #[test]
     fn a_cached_base_subtree_can_be_presented_in_an_overlay_scope() {
         let mut base = Scene::default();
+        base.record_native_layers(true);
         base.insert_primitive(quad(0.));
         let mut next = Scene::default();
+        next.record_native_layers(true);
         next.set_native_overlay(true);
-        next.replay(0..base.len(), &base);
+        next.replay_operations(
+            base.native_operations.as_ref().unwrap(),
+            &mut |_, _| unreachable!(),
+        );
         next.set_native_overlay(false);
         next.insert_primitive(quad(10.));
         let (owner, overlay) = next.native_child_layers();
@@ -1396,6 +1455,10 @@ impl From<PaintSurface> for Primitive {
 pub struct HitboxId(u64);
 
 impl HitboxId {
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u64) -> Self {
+        Self(id)
+    }
     pub(crate) const FIRST: Self = Self(0);
 
     pub(crate) fn next(self) -> Self {
@@ -1776,7 +1839,7 @@ mod tests {
             if let Some(layer) = layers.last_mut() {
                 layer.record_primitive(&primitive, clipped);
             }
-            ops.push(PaintOperation::Primitive(primitive));
+            ops.push(PaintOperation::Primitive(primitive, false));
         };
         let pop_layer = |ops: &mut Vec<PaintOperation<()>>, layers: &mut Vec<OpenLayer>| {
             if let Some(layer) = layers.pop() {

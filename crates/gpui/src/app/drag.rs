@@ -60,6 +60,14 @@ impl App {
         self.drag.active.is_some()
     }
 
+    /// A local drag still owned by GPUI rather than the native platform.
+    pub fn has_internal_drag(&self) -> bool {
+        self.drag.platform.is_none()
+            && self
+                .active_drag_value()
+                .is_some_and(|value| !value.is::<ExternalPaths>())
+    }
+
     /// Gets the cursor style of the currently active drag operation.
     pub fn active_drag_cursor_style(&self) -> Option<CursorStyle> {
         self.drag.active.as_ref().and_then(|drag| drag.cursor_style)
@@ -71,6 +79,7 @@ impl App {
             return false;
         }
         self.drag.active = None;
+        window.platform_window.set_internal_drag_active(false);
         if self.drag.platform.as_ref().is_some_and(|drag| {
             drag.source_window == window.window_handle().window_id()
                 && matches!(&drag.state, PlatformDragState::RestoredInSourceWindow)

@@ -11,7 +11,7 @@ use crate::{Bounds, FocusId, point, px, size};
 fn a11y() -> A11y {
     let mut a11y = A11y::new(Arc::new(AtomicBool::new(true)), false, None);
     a11y.sync_active_flag();
-    a11y.begin_frame();
+    a11y.begin_frame(Default::default());
     a11y
 }
 
@@ -30,15 +30,16 @@ fn rollback_restores_open_ancestors_and_allows_reusing_aborted_node_ids() {
     let open = NodeId(4);
     assert!(a11y.nodes.push(parent, node("parent")));
     assert!(a11y.nodes.push_leaf(preserved, node("preserved")));
-    let checkpoint = a11y.prepaint_checkpoint();
+    let checkpoint = a11y.begin_transaction();
 
-    a11y.nodes.current_node_mut().unwrap().set_label("aborted");
+    // Drawable balances every push before returning from prepaint.
     assert!(a11y.nodes.push(completed, node("aborted")));
     #[cfg(debug_assertions)]
     a11y.nodes.record_node_info(completed, Default::default());
     a11y.nodes.pop();
-    assert!(a11y.nodes.push(open, node("aborted")));
-    a11y.rollback_prepaint(checkpoint);
+    assert!(a11y.nodes.push_leaf(open, node("aborted")));
+    a11y.rollback(checkpoint);
+    a11y.end_transaction();
 
     assert_eq!(
         a11y.nodes.current_node_mut().unwrap().label(),
@@ -71,17 +72,16 @@ fn rollback_restores_focus_bounds_and_active_descendant_before_retry() {
     assert!(a11y.nodes.push(container, node("container")));
     a11y.set_focusable(container, FocusId::default());
     a11y.node_bounds.insert(container, original_bounds);
-    let checkpoint = a11y.prepaint_checkpoint();
+    let checkpoint = a11y.begin_transaction();
 
     a11y.set_focus(container);
-    assert!(a11y.nodes.push(child, node("aborted")));
+    assert!(a11y.push_node(child, node("aborted"), original_bounds));
     a11y.set_focusable(child, FocusId::default());
-    a11y.node_bounds.insert(child, original_bounds);
-    a11y.node_bounds.insert(container, Bounds::default());
     a11y.set_active_descendant(child);
     a11y.nodes.pop();
     a11y.last_focus_without_node = Some(FocusId::default());
-    a11y.rollback_prepaint(checkpoint);
+    a11y.rollback(checkpoint);
+    a11y.end_transaction();
 
     assert_eq!(a11y.nodes.focus, None);
     assert_eq!(a11y.nodes.active_descendant, None);
@@ -104,19 +104,22 @@ fn nested_rollback_preserves_outer_nodes_and_existing_focus() {
     assert!(a11y.nodes.push_leaf(focused, node("focused")));
     a11y.set_focusable(focused, FocusId::default());
     a11y.set_focus(focused);
-    let outer = a11y.prepaint_checkpoint();
+    let outer = a11y.begin_transaction();
     assert!(a11y.nodes.push_leaf(NodeId(2), node("outer")));
-    let inner = a11y.prepaint_checkpoint();
+    let inner = a11y.begin_transaction();
     assert!(a11y.nodes.push_leaf(NodeId(3), node("inner")));
-    a11y.rollback_prepaint(inner);
+    a11y.rollback(inner);
+    a11y.end_transaction();
     assert!(a11y.nodes.has_node(NodeId(2)));
     assert!(!a11y.nodes.has_node(NodeId(3)));
     assert_eq!(a11y.nodes.focus, Some(focused));
     // A successful inner transaction is still part of an aborted outer one.
-    let committed_inner = a11y.prepaint_checkpoint();
+    let committed_inner = a11y.begin_transaction();
     assert!(a11y.nodes.push_leaf(NodeId(4), node("committed inner")));
     drop(committed_inner);
-    a11y.rollback_prepaint(outer);
+    a11y.end_transaction();
+    a11y.rollback(outer);
+    a11y.end_transaction();
     assert!(!a11y.nodes.has_node(NodeId(2)));
     assert!(!a11y.nodes.has_node(NodeId(4)));
     assert_eq!(a11y.nodes.focus, Some(focused));
@@ -134,18 +137,20 @@ fn rollback_drops_only_listeners_registered_after_the_checkpoint() {
     let mut a11y = a11y();
     a11y.action_listeners
         .insert(NodeId(1), vec![(Action::Focus, Box::new(|_, _, _| {}))]);
-    let checkpoint = a11y.prepaint_checkpoint();
+    let checkpoint = a11y.begin_transaction();
     let dropped = Arc::new(AtomicUsize::new(0));
     for id in [NodeId(1), NodeId(2)] {
         let tracked = Dropped(dropped.clone());
-        a11y.action_listeners.entry(id).or_default().push((
+        a11y.add_action_listener(
+            id,
             Action::Click,
             Box::new(move |_, _, _| {
                 let _keep_alive = &tracked;
             }),
-        ));
+        );
     }
-    a11y.rollback_prepaint(checkpoint);
+    a11y.rollback(checkpoint);
+    a11y.end_transaction();
     assert_eq!(dropped.load(Ordering::Relaxed), 2);
     assert_eq!(a11y.action_listeners.len(), 1);
     assert_eq!(a11y.action_listeners[&NodeId(1)].len(), 1);
@@ -155,15 +160,16 @@ fn rollback_drops_only_listeners_registered_after_the_checkpoint() {
 #[test]
 fn committing_keeps_nodes_and_inactive_checkpoint_does_not_touch_the_builder() {
     let mut a11y = a11y();
-    let checkpoint = a11y.prepaint_checkpoint();
+    let checkpoint = a11y.begin_transaction();
     assert!(a11y.nodes.push_leaf(NodeId(1), node("committed")));
     drop(checkpoint);
+    a11y.end_transaction();
     assert_eq!(a11y.end_frame(Default::default()).nodes.len(), 2);
 
     a11y.active_this_frame = false;
-    let checkpoint = a11y.prepaint_checkpoint();
-    assert!(checkpoint.nodes.is_none());
-    a11y.rollback_prepaint(checkpoint);
+    let checkpoint = a11y.begin_transaction();
+    a11y.rollback(checkpoint);
+    a11y.end_transaction();
     assert!(a11y.nodes.has_node(NodeId(1)));
     assert!(a11y.nodes.has_node(ROOT_NODE_ID));
 }
@@ -172,9 +178,10 @@ fn committing_keeps_nodes_and_inactive_checkpoint_does_not_touch_the_builder() {
 #[cfg_attr(debug_assertions, should_panic(expected = "Duplicate a11y node id"))]
 fn rollback_does_not_hide_real_duplicates_in_the_retried_transaction() {
     let mut a11y = a11y();
-    let checkpoint = a11y.prepaint_checkpoint();
+    let checkpoint = a11y.begin_transaction();
     assert!(a11y.nodes.push_leaf(NodeId(1), node("aborted")));
-    a11y.rollback_prepaint(checkpoint);
+    a11y.rollback(checkpoint);
+    a11y.end_transaction();
     assert!(a11y.nodes.push_leaf(NodeId(1), node("retried")));
     assert!(!a11y.nodes.push_leaf(NodeId(1), node("duplicate")));
 }
