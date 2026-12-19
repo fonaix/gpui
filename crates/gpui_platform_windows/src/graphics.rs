@@ -100,6 +100,15 @@ impl GraphicsRenderer {
         }
     }
 
+    pub(crate) fn set_native_overlay(&mut self, _hwnd: Option<HWND>) -> Result<()> {
+        match *self {
+            #[cfg(feature = "d3d11")]
+            Self::D3D11(ref mut renderer) => renderer.set_native_overlay(_hwnd),
+            #[cfg(test)]
+            Self::Unrendered => Ok(()),
+        }
+    }
+
     pub(crate) fn draw(
         &mut self,
         _scene: &Scene,

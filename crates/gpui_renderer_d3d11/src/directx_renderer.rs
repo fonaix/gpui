@@ -2324,8 +2324,10 @@ mod planar_video_tests {
                 });
                 scene.finish();
                 let image = renderer.render_to_image(&scene, WindowBackgroundAppearance::Opaque)?;
-                assert_eq!(image.get_pixel(2, 8).0, [255; 4]);
-                let actual = image.get_pixel(12, 8).0;
+                let row = 8 * image.size().width.0 as usize;
+                assert_eq!(image.pixels()[row + 2], [255; 4]);
+                let [b, g, r, a] = image.pixels()[row + 12];
+                let actual = [r, g, b, a];
                 assert!(
                     actual
                         .into_iter()

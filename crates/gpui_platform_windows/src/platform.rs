@@ -1225,22 +1225,10 @@ impl WindowsPlatformInner {
         if owner == msg.hwnd {
             return; // Ordinary GPUI input is observed by Window::dispatch_event.
         }
-        let Some(window) = self.window_from_hwnd(owner) else {
+        let Some(window) = self.windows.get(owner) else {
             return;
         };
-        let callbacks = &window.state.callbacks;
-        if msg.message == WM_MOUSEMOVE
-            && callbacks
-                .native_activity_position
-                .replace(Some((msg.pt.x, msg.pt.y)))
-                == Some((msg.pt.x, msg.pt.y))
-        {
-            return;
-        }
-        if let Some(mut callback) = callbacks.native_input_activity.take() {
-            callback(kind);
-            callbacks.native_input_activity.set(Some(callback));
-        }
+        window.observe_native_input_activity(msg, kind);
     }
 
     fn translate_accelerator(&self, msg: &MSG) -> bool {

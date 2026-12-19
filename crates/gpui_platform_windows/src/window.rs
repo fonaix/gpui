@@ -1,4 +1,5 @@
 #![deny(unsafe_op_in_unsafe_fn)]
+use events::{CaptureReleaseReason, PointerCaptureState};
 
 mod direct_manipulation;
 mod events;
@@ -35,15 +36,13 @@ use windows::{
     core::*,
 };
 
-use crate::clipboard::{DropFiles, with_file_names};
+use crate::clipboard::with_file_names;
 use crate::display::{
     WindowsDisplay, available_monitors, get_monitor_info, get_scale_factor_for_monitor,
 };
 use crate::graphics::{GraphicsRenderer, WindowGraphics};
 use crate::keyboard::{current_capslock, current_modifiers};
-use crate::messages::{
-    WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_EXTERNAL_DRAG, WM_GPUI_START_WINDOW_DRAG,
-};
+use crate::messages::{WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_WINDOW_DRAG};
 use crate::platform::WindowsPlatformInner;
 use crate::system_settings::WindowsSystemSettings;
 use crate::util::{
@@ -56,6 +55,8 @@ pub(crate) use registry::WindowRegistry;
 
 /// Shared by the windows of one platform, independent of the current GPU session.
 pub(crate) struct WindowResources {
+    internal_drag_active: Rc<Cell<bool>>,
+    pointer_capture_generation: Rc<Cell<usize>>,
     registry: Rc<WindowRegistry>,
     platform: Weak<WindowsPlatformInner>,
     executor: ForegroundExecutor,
@@ -91,6 +92,8 @@ impl WindowResources {
             drop_target_helper,
             windows_build_number: windows_build_number(),
             draw_coordinator: DrawCoordinator::new(),
+            internal_drag_active: Rc::default(),
+            pointer_capture_generation: Rc::default(),
         }))
     }
 }
@@ -152,6 +155,11 @@ impl std::ops::Deref for WindowsWindow {
 }
 
 struct WindowsWindowState {
+    pub(crate) native_overlay: RefCell<Option<crate::native_overlay::NativeOverlayWindow>>,
+    native_overlay_failures: Cell<u8>,
+    pub(crate) internal_drag_active: Rc<Cell<bool>>,
+    pub(crate) pointer_capture: PointerCaptureState,
+    pub(crate) pointer_lock: RefCell<crate::pointer_lock::PointerLock>,
     frame: Cell<Bounds<DevicePixels>>,
     client_size: Cell<Size<DevicePixels>>,
     min_size: Option<Size<Pixels>>,
@@ -202,9 +210,6 @@ struct WindowsWindowState {
     hwnd: HWND,
     a11y: A11yState,
     mouse_position: Cell<Point<Pixels>>,
-    /// The `CF_HDROP` data of a drag that `start_external_drag` accepted, waiting for
-    /// `WM_GPUI_START_EXTERNAL_DRAG` to start the OS drag outside of GPUI's update.
-    pending_external_drag: RefCell<Option<Owned<HGLOBAL>>>,
 }
 
 pub(crate) enum Activation {
@@ -225,7 +230,7 @@ pub(crate) struct WindowsWindowInner {
     is_movable: bool,
     is_resizable: bool,
     is_minimizable: bool,
-    modal_owner: Option<HWND>,
+    modal_owner: crate::modal_owner::ModalOwner,
 }
 
 impl WindowsWindowState {
@@ -294,6 +299,10 @@ impl WindowsWindowState {
             a11y: A11yState::default(),
             mouse_position: Cell::new(Point::default()),
             pointer_lock: RefCell::new(crate::pointer_lock::PointerLock::default()),
+            internal_drag_active,
+            pointer_capture: PointerCaptureState::new(pointer_capture_generation),
+            native_overlay: RefCell::new(None),
+            native_overlay_failures: Cell::new(0),
         })
     }
 
@@ -493,6 +502,22 @@ impl WindowsWindowState {
 }
 
 impl WindowsWindowInner {
+    pub(crate) fn observe_native_input_activity(&self, msg: &MSG, kind: gpui::InputActivityKind) {
+        let callbacks = &self.state.callbacks;
+        if msg.message == WM_MOUSEMOVE
+            && callbacks
+                .native_activity_position
+                .replace(Some((msg.pt.x, msg.pt.y)))
+                == Some((msg.pt.x, msg.pt.y))
+        {
+            return;
+        }
+        if let Some(mut callback) = callbacks.native_input_activity.take() {
+            callback(kind);
+            callbacks.native_input_activity.set(Some(callback));
+        }
+    }
+
     pub(crate) fn apply_appearance(&self, appearance: WindowAppearance) {
         if self.state.appearance.replace(appearance) == appearance {
             return;
@@ -524,7 +549,11 @@ impl WindowsWindowInner {
             if self.state.resizing_cursor.get() || !IsWindowEnabled(self.hwnd).as_bool() {
                 return false;
             }
-            SetCursor(cursor);
+            if self.state.pointer_lock.borrow().active() {
+                SetCursor(None);
+            } else {
+                crate::native_cursor::set_cursor_at_pointer(self.hwnd, cursor);
+            }
         }
         true
     }
@@ -574,8 +603,8 @@ impl WindowsWindowInner {
             context.min_size,
             context.appearance,
             context.border_offset.clone(),
-            context.internal_drag_active.clone(),
-            context.pointer_capture_generation.clone(),
+            context.resources.internal_drag_active.clone(),
+            context.resources.pointer_capture_generation.clone(),
         )?;
 
         Ok(Rc::new(Self {
@@ -591,7 +620,7 @@ impl WindowsWindowInner {
             is_resizable: context.is_resizable,
             is_minimizable: context.is_minimizable,
             system_settings: WindowsSystemSettings::new(),
-            modal_owner: context.modal_owner,
+            modal_owner: crate::modal_owner::ModalOwner::new(context.modal_owner),
         }))
     }
 
@@ -817,6 +846,9 @@ impl WindowsWindowInner {
 
 #[derive(Default)]
 struct Callbacks {
+    pub(crate) native_child_mouse_down: Cell<Option<Box<dyn FnMut(MouseDownEvent)>>>,
+    pub(crate) native_input_activity: Cell<Option<Box<dyn FnMut(gpui::InputActivityKind)>>>,
+    pub(crate) native_activity_position: Cell<Option<(i32, i32)>>,
     request_frame: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
     input: Cell<Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>>,
     active_status_change: Cell<Option<Box<dyn FnMut(bool)>>>,
@@ -909,7 +941,7 @@ impl WindowResources {
                 (!hwnd.is_invalid()).then_some(hwnd)
             }
         };
-        let parent_hwnd = owner_guard.owner();
+        let parent_hwnd = owner;
         if params.kind == WindowKind::Dialog {
             log::debug!(
                 "modal dialog owner selected: owner={parent_hwnd:?} foreground={:?}",
@@ -1001,12 +1033,6 @@ impl WindowResources {
             ),
         };
         let modal_owner = owner.filter(|_| params.kind == WindowKind::Dialog);
-        if let Some(hwnd) = modal_owner {
-            // SAFETY: Only a modal dialog disables its owner until WM_DESTROY.
-            unsafe {
-                let _ = EnableWindow(hwnd, false);
-            }
-        }
         let mut context = WindowCreateContext {
             inner: None,
             handle,
@@ -1053,6 +1079,11 @@ impl WindowResources {
         }
 
         register_drag_drop(&this)?;
+        if let Some(owner) = modal_owner {
+            unsafe {
+                let _ = EnableWindow(owner, false);
+            }
+        }
         set_non_rude_hwnd(hwnd, !fullscreen);
         configure_dwm_dark_mode(hwnd, appearance, windows_build_number);
         let is_popup = params.kind == WindowKind::PopUp;
@@ -1105,7 +1136,7 @@ impl Drop for WindowsWindow {
         self.inner.state.callbacks.visibility_change.take();
         self.inner.state.callbacks.request_frame.take();
         self.inner.dialog_owner.close();
-        unsafe { ShowWindowAsync(self.inner.hwnd, SW_HIDE).ok().log_err() };
+        self.inner.modal_owner.hide(self.inner.hwnd);
         let this = self.inner.clone();
         let destruction = self.inner.resources.executor.spawn(async move {
             this.dialog_owner.when_idle().await;
@@ -1529,16 +1560,75 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
-        self.state
+        if let Some(overlay) = self.state.native_overlay.borrow().as_ref() {
+            overlay.sync();
+        }
+        let result = self
+            .state
             .renderer
             .borrow_mut()
-            .draw(scene, self.state.background_appearance.get())
-            .log_err();
+            .draw(scene, self.state.background_appearance.get());
+        if result.is_err() && self.state.native_overlay.borrow().is_some() {
+            self.state
+                .native_overlay_failures
+                .set(self.state.native_overlay_failures.get().saturating_add(1));
+        }
+        if result.is_ok() {
+            self.state.native_overlay_failures.set(0);
+        }
+        result.log_err();
         // As with the display link on macOS, the window goes idle only after a
         // frame that neither presents nor asks for another. This keeps the
         // presentation GPUI sustains after high-rate input going.
         self.request_vsync_frame();
         gpui::DrawOutcome::Presented
+    }
+
+    fn set_native_child_surface_mode(&self, enabled: bool) -> Result<()> {
+        if enabled {
+            anyhow::ensure!(
+                self.state.native_overlay_failures.get() < 3,
+                "native overlay composition failed; native presentation is unavailable"
+            );
+            if self.state.native_overlay.borrow().is_some() {
+                return Ok(());
+            }
+            let overlay = crate::native_overlay::NativeOverlayWindow::new(self.hwnd)?;
+            let result = self
+                .state
+                .renderer
+                .borrow_mut()
+                .set_native_overlay(Some(overlay.hwnd()));
+            if let Err(error) = result {
+                let _ = self.state.renderer.borrow_mut().set_native_overlay(None);
+                return Err(error);
+            }
+            *self.state.native_overlay.borrow_mut() = Some(overlay);
+        } else {
+            self.state.renderer.borrow_mut().set_native_overlay(None)?;
+            self.state.native_overlay.borrow_mut().take();
+        }
+        Ok(())
+    }
+
+    fn set_native_overlay_regions(&self, regions: &[Bounds<Pixels>]) {
+        if let Some(overlay) = self.state.native_overlay.borrow().as_ref() {
+            overlay.set_regions(regions, self.state.scale_factor.get());
+        }
+    }
+
+    fn on_native_input_activity(&self, callback: Box<dyn FnMut(gpui::InputActivityKind)>) {
+        self.state
+            .callbacks
+            .native_input_activity
+            .set(Some(callback));
+    }
+
+    fn on_native_child_mouse_down(&self, callback: Box<dyn FnMut(MouseDownEvent)>) {
+        self.state
+            .callbacks
+            .native_child_mouse_down
+            .set(Some(callback));
     }
 
     fn schedule_frame(&self) {
@@ -1621,37 +1711,46 @@ impl PlatformWindow for WindowsWindow {
         });
     }
 
+    fn set_pointer_lock(&self, enabled: bool) -> anyhow::Result<()> {
+        if enabled {
+            self.state.pointer_lock.borrow_mut().acquire(self.hwnd)?;
+            unsafe { SetCursor(None) };
+        } else {
+            self.state.pointer_lock.borrow_mut().release();
+            unsafe {
+                SetCursor(
+                    self.resources
+                        .platform
+                        .upgrade()
+                        .and_then(|platform| platform.cursor_handle()),
+                )
+            };
+        }
+        Ok(())
+    }
+
+    fn is_pointer_locked(&self) -> bool {
+        self.state.pointer_lock.borrow().active()
+    }
     fn can_start_external_drag(&self) -> bool {
         true
     }
-
+    fn supports_virtual_file_drag(&self) -> bool {
+        true
+    }
     fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
-        let ExternalDragPayload::Files(paths) = payload;
-        // Encode the paths now so a payload with nothing draggable declines the drag
-        // instead of handing GPUI's drag to an OS drag that never starts.
-        let global = match drop_files_global(paths) {
-            Ok(global) => global,
-            Err(error) => {
-                log::warn!("start_external_drag declined: {error:#}");
-                return false;
-            }
+        let lifetime = self.drag_lifetime.borrow();
+        let Some(lifetime) = lifetime.as_ref() else {
+            return false;
         };
-        self.state.pending_external_drag.replace(Some(global));
-        // SAFETY: `self.hwnd` is this window's handle, and the message carries no pointers.
-        let posted = unsafe {
-            PostMessageW(
-                Some(self.hwnd),
-                WM_GPUI_START_EXTERNAL_DRAG,
-                WPARAM(self.resources.validation_number),
-                LPARAM(0),
-            )
-        }
-        .log_err()
-        .is_some();
-        if !posted {
-            self.state.pending_external_drag.take();
-        }
-        posted
+        // GPUI has captured the gesture; OLE's drag apartment takes it over.
+        self.release_pointer_capture(CaptureReleaseReason::NativeDrag);
+        crate::external_drag::start(
+            payload.clone(),
+            Arc::downgrade(lifetime),
+            self.hwnd.0 as isize,
+            self.resources.validation_number,
+        )
     }
 
     fn play_system_bell(&self) {
@@ -1706,7 +1805,7 @@ struct A11yState {
 
 impl A11yState {
     fn with_adapter<T>(&self, f: impl FnOnce(&mut A11yAdapter) -> Option<T>) -> Option<T> {
-        let result = self.adapter.borrow_mut().as_mut().and_then(f);
+        let result = self.adapter.try_borrow_mut().ok()?.as_mut().and_then(f);
         self.flush_pending_focus();
         result
     }
@@ -1821,7 +1920,10 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                     paths: ExternalPaths(paths),
                 });
                 self.handle_drag_drop(input);
-            } else if crate::external_drag::is_source_drag(idata_obj, self.0.validation_number) {
+            } else if crate::external_drag::is_source_drag(
+                idata_obj,
+                self.0.resources.validation_number,
+            ) {
                 self.1.set(true);
                 *pdweffect = DROPEFFECT_COPY;
                 let mut position = cursor_position;
@@ -1932,50 +2034,6 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
 
         Ok(())
     }
-}
-
-/// Runs the OS drag loop for `global`, the `CF_HDROP` data built by [`drop_files_global`].
-fn start_file_drag(hwnd: HWND, global: Owned<HGLOBAL>) -> Result<DROPEFFECT> {
-    // SAFETY: `hwnd` is the source window's handle. `format` and `medium` describe `global`,
-    // a valid moveable global holding `CF_HDROP` data, and both outlive the `SetData` call.
-    // With `fRelease` set, a successful `SetData` takes ownership of `global`, so it is
-    // forgotten rather than freed; on failure `?` returns and `global` frees it. The data
-    // object keeps the data alive for as long as drop targets can query it.
-    unsafe {
-        let data_object: IDataObject = SHCreateDataObject(None, None, None::<&IDataObject>)?;
-        let format = FORMATETC {
-            cfFormat: CF_HDROP.0,
-            ptd: std::ptr::null_mut(),
-            dwAspect: DVASPECT_CONTENT.0,
-            lindex: -1,
-            tymed: TYMED_HGLOBAL.0 as _,
-        };
-        let medium = STGMEDIUM {
-            tymed: TYMED_HGLOBAL.0 as _,
-            u: STGMEDIUM_0 { hGlobal: *global },
-            pUnkForRelease: std::mem::ManuallyDrop::new(None),
-        };
-        data_object.SetData(&format, &medium, true)?;
-        // `SetData` took ownership of the handle and frees it when the data object is released.
-        // Dropping `global` would free it while drop targets can still read it.
-        std::mem::forget(global);
-        Ok(SHDoDragDrop(
-            Some(hwnd),
-            &data_object,
-            None::<&IDropSource>,
-            DROPEFFECT_COPY,
-        )?)
-    }
-}
-
-fn drop_files_global(paths: &FileDragPaths) -> Result<Owned<HGLOBAL>> {
-    let mut files = DropFiles::default();
-    for (path, _) in paths.entries() {
-        if let Err(error) = files.push(path) {
-            log::warn!("start_external_drag skipped path: {error}");
-        }
-    }
-    files.into_global()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2283,39 +2341,6 @@ impl WindowBorderOffset {
 
 const WINDOW_CLASS_NAME: PCWSTR = w!("GPUI::Window");
 
-// HWND user data belongs to the window's creator, including for foreign
-// processes. Only objects registered on this UI thread may be upgraded here.
-struct WindowRegistry<T> {
-    windows: HashMap<isize, Weak<T>>,
-}
-
-impl<T> Default for WindowRegistry<T> {
-    fn default() -> Self {
-        Self {
-            windows: HashMap::new(),
-        }
-    }
-}
-
-impl<T> WindowRegistry<T> {
-    fn register(&mut self, hwnd: HWND, window: &Rc<T>) {
-        self.windows.insert(hwnd.0 as isize, Rc::downgrade(window));
-    }
-
-    fn remove(&mut self, hwnd: HWND) {
-        self.windows.remove(&(hwnd.0 as isize));
-    }
-
-    fn get(&self, hwnd: HWND) -> Option<Rc<T>> {
-        self.windows.get(&(hwnd.0 as isize))?.upgrade()
-    }
-}
-
-thread_local! {
-    static WINDOW_REGISTRY: RefCell<WindowRegistry<WindowsWindowInner>> =
-        RefCell::new(WindowRegistry::default());
-}
-
 fn register_window_class(icon_handle: HICON) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -2344,8 +2369,6 @@ unsafe extern "system" fn window_procedure(
         let window_creation_context = unsafe { &mut *window_creation_context };
         return match WindowsWindowInner::new(window_creation_context, hwnd) {
             Ok(window_state) => {
-                WINDOW_REGISTRY
-                    .with(|registry| registry.borrow_mut().register(hwnd, &window_state));
                 let weak = Box::new(Rc::downgrade(&window_state));
                 unsafe { set_window_long(hwnd, GWLP_USERDATA, Box::into_raw(weak) as isize) };
                 window_creation_context.inner = Some(Ok(window_state));
@@ -2356,10 +2379,6 @@ unsafe extern "system" fn window_procedure(
                 LRESULT(0)
             }
         };
-    }
-
-    if msg == WM_NCDESTROY {
-        WINDOW_REGISTRY.with(|registry| registry.borrow_mut().remove(hwnd));
     }
 
     let ptr = get_window_long(hwnd, GWLP_USERDATA) as *mut Weak<WindowsWindowInner>;
@@ -2659,13 +2678,11 @@ fn window_cloaked(hwnd: HWND) -> Option<bool> {
 mod tests {
     mod input;
 
-    use super::{
-        CaptionButton, ClickState, WindowBorderOffset, drop_files_global, system_backdrop,
-    };
+    use super::{CaptionButton, ClickState, WindowBorderOffset, system_backdrop};
     use anyhow::Context as _;
-    use gpui::{Bounds, DevicePixels, FileDragPaths, MouseButton, point, px, size};
-    use std::{cell::Cell, path::PathBuf, time::Duration};
-    use windows::Win32::UI::Shell::HDROP;
+    use gpui::{Bounds, DevicePixels, MouseButton, point, px, size};
+    use std::{cell::Cell, time::Duration};
+
     use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, HTCLOSE, HTMAXBUTTON, HTMINBUTTON};
 
     #[test]
@@ -3516,6 +3533,7 @@ mod tests {
                 let resources = &first_window.resources;
                 let vsync = resources.registry.vsync_windows().upgrade().unwrap();
                 let params = WindowParams {
+                    native_child_surfaces: false,
                     window_bounds: WindowBounds::Windowed(bounds),
                     titlebar: None,
                     kind: WindowKind::Normal,
@@ -4754,29 +4772,51 @@ mod tests {
         assert_eq!(border(16, 8, 20, -3).sides(), (16, 0, 0, 8));
     }
 
-    #[test]
-    fn test_drop_files_global_round_trips_paths() {
-        let paths = FileDragPaths::new([
-            (PathBuf::from(r"C:\Users\Public\Documents"), true),
-            (PathBuf::from(r"C:\Temp\naïve file.txt"), false),
-            (PathBuf::from("C:\\Temp\\bad\0name"), false),
-            (PathBuf::from(r"C:\Temp\after skipped 🦀.txt"), false),
-        ]);
-        let global = drop_files_global(&paths).unwrap();
-        let mut names = Vec::new();
-        crate::clipboard::with_file_names(HDROP(global.0), |name| names.push(name));
-        assert_eq!(
-            names,
-            [
-                r"C:\Users\Public\Documents",
-                r"C:\Temp\naïve file.txt",
-                r"C:\Temp\after skipped 🦀.txt",
-            ]
-        );
+    use super::WindowRegistry;
+    use std::{
+        io::{BufRead, Write},
+        process::{Command, Stdio},
+    };
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, GWLP_USERDATA, WINDOW_EX_STYLE, WS_OVERLAPPED,
+            },
+        },
+        core::w,
+    };
 
-        let only_invalid = FileDragPaths::new([(PathBuf::from("C:\\bad\0name"), false)]);
-        assert!(drop_files_global(&only_invalid).is_err());
-        assert!(drop_files_global(&FileDragPaths::default()).is_err());
+    struct NativeWindow(HWND);
+
+    impl NativeWindow {
+        fn new() -> Self {
+            Self(
+                unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE::default(),
+                        w!("STATIC"),
+                        w!(""),
+                        WS_OVERLAPPED,
+                        0,
+                        0,
+                        1,
+                        1,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .expect("create hidden non-GPUI test window"),
+            )
+        }
+    }
+
+    impl Drop for NativeWindow {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.0) }.expect("destroy hidden test window");
+        }
     }
 
     #[test]
@@ -4784,32 +4824,9 @@ mod tests {
         let window = NativeWindow::new();
         for value in [1, isize::MAX] {
             unsafe { super::set_window_long(window.0, GWLP_USERDATA, value) };
-            assert!(window_from_hwnd(window.0).is_none());
+            assert!(WindowRegistry::new(1).get(window.0).is_none());
         }
-        assert!(window_from_hwnd(HWND::default()).is_none());
-    }
-
-    #[test]
-    fn internal_drag_registry_rejects_expired_destroyed_and_reused_handles() {
-        let hwnd = HWND(1 as _);
-        let first = Rc::new(1);
-        let mut registry = WindowRegistry::default();
-        registry.register(hwnd, &first);
-        assert!(Rc::ptr_eq(
-            &registry.get(hwnd).expect("live window"),
-            &first
-        ));
-        drop(first);
-        assert!(registry.get(hwnd).is_none());
-        let second = Rc::new(2);
-        registry.register(hwnd, &second);
-        registry.remove(hwnd);
-        assert!(registry.get(hwnd).is_none());
-        registry.register(hwnd, &second);
-        assert!(Rc::ptr_eq(
-            &registry.get(hwnd).expect("reused handle"),
-            &second
-        ));
+        assert!(WindowRegistry::new(1).get(HWND::default()).is_none());
     }
 
     #[test]
@@ -4817,7 +4834,7 @@ mod tests {
         let window = NativeWindow::new();
         let handle = window.0.0 as isize;
         std::thread::spawn(move || {
-            assert!(window_from_hwnd(HWND(handle as _)).is_none());
+            assert!(WindowRegistry::new(1).get(HWND(handle as _)).is_none());
         })
         .join()
         .expect("lookup on another thread");
@@ -4866,7 +4883,7 @@ mod tests {
                 handle.trim().parse::<usize>().ok()
             })
             .expect("foreign window handle");
-        let rejected = window_from_hwnd(HWND(handle as _)).is_none();
+        let rejected = WindowRegistry::new(1).get(HWND(handle as _)).is_none();
         child
             .stdin
             .take()

@@ -7,13 +7,15 @@ mod dialog;
 mod direct_write;
 mod dispatcher;
 mod display;
-mod graphics;
 mod external_drag;
 #[cfg(test)]
 mod external_drag_tests;
 mod graphics;
 mod keyboard;
 mod messages;
+mod modal_owner;
+mod native_cursor;
+mod native_overlay;
 mod platform;
 mod pointer_lock;
 mod system_notifications;

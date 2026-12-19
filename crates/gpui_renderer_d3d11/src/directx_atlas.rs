@@ -103,6 +103,9 @@ impl DirectXAtlas {
 }
 
 impl PlatformAtlas for DirectXAtlas {
+    fn supports_video_textures(&self) -> bool {
+        true
+    }
     fn get_or_insert_svg_with(
         &self,
         key: gpui::RenderSvgParams,
@@ -148,7 +151,7 @@ impl PlatformAtlas for DirectXAtlas {
         bytes: &[u8],
         bytes_per_row: u32,
     ) -> anyhow::Result<()> {
-        let lock = self.state.lock();
+        let lock = self.state.borrow_mut();
         let tile = lock
             .tile(key)
             .ok_or_else(|| anyhow::anyhow!("atlas tile was not found"))?;

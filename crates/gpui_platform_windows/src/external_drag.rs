@@ -221,7 +221,7 @@ pub(crate) fn start(
                     session.cancel();
                     PostMessageW(
                         Some(HWND(source_hwnd as *mut c_void)),
-                        crate::events::WM_GPUI_NATIVE_DRAG_ENDED,
+                        crate::messages::WM_GPUI_NATIVE_DRAG_ENDED,
                         WPARAM(source_validation),
                         LPARAM(0),
                     )
@@ -235,7 +235,7 @@ pub(crate) fn start(
                         session.cancel();
                         PostMessageW(
                             Some(HWND(source_hwnd as *mut c_void)),
-                            crate::events::WM_GPUI_NATIVE_DRAG_ENDED,
+                            crate::messages::WM_GPUI_NATIVE_DRAG_ENDED,
                             WPARAM(source_validation),
                             LPARAM(0),
                         )
@@ -272,7 +272,7 @@ pub(crate) fn start(
                         drop(input);
                         PostMessageW(
                             Some(HWND(source_hwnd as *mut c_void)),
-                            crate::events::WM_GPUI_NATIVE_DRAG_ENDED,
+                            crate::messages::WM_GPUI_NATIVE_DRAG_ENDED,
                             WPARAM(source_validation),
                             LPARAM(0),
                         )
@@ -302,7 +302,7 @@ pub(crate) fn start(
                 log::debug!("native file drag ended: result={result:?}, effect={effect:?}");
                 PostMessageW(
                     Some(HWND(source_hwnd as *mut c_void)),
-                    crate::events::WM_GPUI_NATIVE_DRAG_ENDED,
+                    crate::messages::WM_GPUI_NATIVE_DRAG_ENDED,
                     WPARAM(source_validation),
                     LPARAM(0),
                 )

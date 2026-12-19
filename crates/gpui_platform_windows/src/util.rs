@@ -94,6 +94,7 @@ pub(crate) unsafe fn set_window_long(
 
 pub(crate) fn load_cursor(style: CursorStyle) -> windows::core::Result<HCURSOR> {
     let name = match style {
+        CursorStyle::Hidden => return Ok(HCURSOR::default()),
         CursorStyle::Arrow
         | CursorStyle::ClosedHand
         | CursorStyle::OpenHand
@@ -227,7 +228,7 @@ mod tests {
 
     #[test]
     fn hidden_cursor_uses_a_null_native_handle() {
-        assert!(load_cursor(CursorStyle::Hidden).is_none());
-        assert!(load_cursor(CursorStyle::Arrow).is_some());
+        assert!(load_cursor(CursorStyle::Hidden).unwrap().is_invalid());
+        assert!(!load_cursor(CursorStyle::Arrow).unwrap().is_invalid());
     }
 }

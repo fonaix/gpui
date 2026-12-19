@@ -27,8 +27,8 @@ impl ModalOwner {
         Self(Cell::new(owner))
     }
 
-    pub(crate) fn is_pending(&self) -> bool {
-        self.0.get().is_some()
+    pub(crate) fn hwnd(&self) -> Option<HWND> {
+        self.0.get()
     }
 
     pub(crate) fn hide(&self, dialog: HWND) {

@@ -1,3 +1,5 @@
+use crate::messages::{WM_GPUI_NATIVE_DRAG_ENDED, WM_GPUI_POINTER_CANCELLED};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_util::ResultExt;
@@ -24,14 +26,105 @@ use crate::keyboard::{current_capslock, current_modifiers, parse_normal_key};
 use crate::messages::WM_GPUI_GPU_DEVICE_LOST;
 use crate::messages::{
     WM_GPUI_FORCE_UPDATE_WINDOW, WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WM_GPUI_PRESENTABILITY_CHANGED,
-    WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_EXTERNAL_DRAG, WM_GPUI_START_WINDOW_DRAG,
+    WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_WINDOW_DRAG,
 };
 use crate::util::{HiLoWord, logical_point};
 use crate::window::{
     CaptionButton, CaptionButtonPress, WindowsWindowInner, WindowsWindowState,
-    is_window_presentable, start_file_drag,
+    is_window_presentable,
 };
 use gpui::*;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CaptureReleaseReason {
+    MouseUp,
+    NativeDrag,
+    Cancelled,
+}
+
+#[derive(Default)]
+pub(crate) struct PointerCaptureState {
+    generation: Rc<Cell<usize>>,
+    own_generation: Cell<usize>,
+    active: Cell<bool>,
+    release_reason: Cell<Option<CaptureReleaseReason>>,
+    pending_cancel: Cell<Option<(usize, PointerCancelReason)>>,
+}
+
+impl PointerCaptureState {
+    pub(crate) fn new(generation: Rc<Cell<usize>>) -> Self {
+        Self {
+            generation,
+            ..Self::default()
+        }
+    }
+
+    fn begin(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.own_generation.set(self.generation.get());
+        self.pending_cancel.set(None);
+        self.active.set(true);
+    }
+
+    fn release(&self, reason: CaptureReleaseReason) -> CaptureReleaseGuard<'_> {
+        if reason != CaptureReleaseReason::Cancelled {
+            self.active.set(false);
+            self.pending_cancel.set(None);
+        }
+        CaptureReleaseGuard {
+            previous: self.release_reason.replace(Some(reason)),
+            state: self,
+        }
+    }
+
+    fn queue_cancel(&self, reason: PointerCancelReason) -> Option<usize> {
+        if !self.active.get()
+            || self.own_generation.get() != self.generation.get()
+            || self.release_reason.get().is_some()
+            || self.pending_cancel.get().is_some()
+        {
+            return None;
+        }
+        let generation = self.generation.get();
+        self.pending_cancel.set(Some((generation, reason)));
+        Some(generation)
+    }
+
+    fn take_cancel(&self, generation: usize) -> Option<PointerCancelReason> {
+        let (pending_generation, reason) = self.pending_cancel.get()?;
+        if !self.active.get()
+            || self.own_generation.get() != generation
+            || self.generation.get() != generation
+            || pending_generation != generation
+        {
+            return None;
+        }
+        self.pending_cancel.set(None);
+        self.active.set(false);
+        Some(reason)
+    }
+
+    fn has_pending_cancel(&self, generation: usize) -> bool {
+        self.active.get()
+            && self.own_generation.get() == generation
+            && self.generation.get() == generation
+            && self
+                .pending_cancel
+                .get()
+                .is_some_and(|(pending, _)| pending == generation)
+    }
+}
+
+struct CaptureReleaseGuard<'a> {
+    state: &'a PointerCaptureState,
+    previous: Option<CaptureReleaseReason>,
+}
+
+impl Drop for CaptureReleaseGuard<'_> {
+    fn drop(&mut self) {
+        self.state.release_reason.set(self.previous);
+    }
+}
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
@@ -81,7 +174,50 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        if matches!(
+            msg,
+            WM_MOVE
+                | WM_SIZE
+                | WM_WINDOWPOSCHANGED
+                | WM_SHOWWINDOW
+                | WM_ACTIVATE
+                | WM_DPICHANGED
+                | WM_ENABLE
+        ) {
+            if let Ok(overlay) = self.state.native_overlay.try_borrow() {
+                if let Some(overlay) = overlay.as_ref() {
+                    overlay.sync();
+                }
+            }
+        }
         match msg {
+            crate::native_overlay::WM_NATIVE_CHILD_MOUSE_DOWN => {
+                if let Some(mut callback) = self.state.callbacks.native_child_mouse_down.take() {
+                    let button = match wparam.0 as u32 {
+                        WM_LBUTTONDOWN => MouseButton::Left,
+                        WM_RBUTTONDOWN => MouseButton::Right,
+                        WM_MBUTTONDOWN => MouseButton::Middle,
+                        _ => MouseButton::Navigate(NavigationDirection::Back),
+                    };
+                    callback(MouseDownEvent {
+                        button,
+                        position: logical_point(
+                            lparam.signed_loword() as f32,
+                            lparam.signed_hiword() as f32,
+                            self.state.scale_factor.get(),
+                        ),
+                        modifiers: current_modifiers(),
+                        click_count: 1,
+                        first_mouse: false,
+                    });
+                    self.state
+                        .callbacks
+                        .native_child_mouse_down
+                        .set(Some(callback));
+                }
+                Some(0)
+            }
+
             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
             // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
             // The GPUI event is dispatched in between, so a click handler runs while `active_window` is still
@@ -108,7 +244,44 @@ impl WindowsWindowInner {
                 },
             ),
             WM_THEMECHANGED => self.handle_theme_changed_msg(),
-            WM_CAPTURECHANGED => self.handle_capture_changed_msg(handle, lparam),
+            WM_GPUI_POINTER_CANCELLED => {
+                self.handle_pointer_cancelled_msg(wparam, lparam);
+                Some(0)
+            }
+            WM_CAPTURECHANGED => {
+                if lparam.0 != handle.0 as isize {
+                    self.queue_pointer_cancel(PointerCancelReason::CaptureLost);
+                }
+                self.handle_capture_changed_msg(handle, lparam)
+            }
+            WM_CANCELMODE => {
+                self.queue_pointer_cancel(PointerCancelReason::CancelMode);
+                self.release_pointer_capture(CaptureReleaseReason::Cancelled);
+                None
+            }
+            WM_GPUI_NATIVE_DRAG_ENDED => {
+                if wparam.0 == self.resources.validation_number {
+                    // Detaching the OLE input queue resets key state. Reconcile
+                    // held modifiers before returning input to this window.
+                    let mut keyboard = [0_u8; 256];
+                    if unsafe { GetKeyboardState(&mut keyboard) }
+                        .log_err()
+                        .is_some()
+                    {
+                        for (key, state) in keyboard.iter_mut().enumerate() {
+                            let pressed = unsafe { GetAsyncKeyState(key as i32) } < 0;
+                            *state = (*state & 1) | if pressed { 0x80 } else { 0 };
+                        }
+                        unsafe { SetKeyboardState(&keyboard) }.log_err();
+                    }
+                    if let Some(mut callback) = self.state.callbacks.input.take() {
+                        callback(PlatformInput::FileDrop(FileDropEvent::Ended));
+                        self.state.callbacks.input.set(Some(callback));
+                    }
+                }
+                Some(0)
+            }
+
             WM_PAINT => self.handle_paint_msg(handle),
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(),
@@ -172,17 +345,16 @@ impl WindowsWindowInner {
             WM_PASTE => self.handle_paste_msg(),
             WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
-            WM_SETCURSOR => self.handle_set_cursor(lparam),
+            WM_SETCURSOR => self.handle_set_cursor(handle, wparam, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
             WM_SHOWWINDOW => self.handle_window_visibility_changed(handle, wparam),
             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
             WM_GPUI_PRESENTABILITY_CHANGED => self.handle_presentability_changed(wparam),
-            WM_GPUI_FORCE_UPDATE_WINDOW
-            | WM_GPUI_SHOW_WINDOW_MENU
-            | WM_GPUI_START_WINDOW_DRAG
-            | WM_GPUI_START_EXTERNAL_DRAG => self.handle_gpui_events(handle, msg, wparam, lparam),
+            WM_GPUI_FORCE_UPDATE_WINDOW | WM_GPUI_SHOW_WINDOW_MENU | WM_GPUI_START_WINDOW_DRAG => {
+                self.handle_gpui_events(handle, msg, wparam, lparam)
+            }
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
             _ => None,
@@ -307,8 +479,7 @@ impl WindowsWindowInner {
             }
         }
 
-        self.modal_owner
-            .close_requested(self.get_raw_handle(), true);
+        self.modal_owner.close_requested(self.hwnd, true);
         // DefWindowProcW would destroy the HWND before GPUI processes the close.
         // Leave native destruction to WindowsWindow::drop.
         if let Some(callback) = self.state.callbacks.close.take() {
@@ -324,14 +495,8 @@ impl WindowsWindowInner {
         // Windows destroys owned windows without going through WindowsWindow::drop.
         unsafe { RevokeDragDrop(self.hwnd) }.log_err();
         let callback = { self.state.callbacks.close.take() };
-        if let Some(owner) = self.modal_owner {
-            // SAFETY: The dialog is being destroyed before its native owner.
-            unsafe {
-                let _ = EnableWindow(owner, true);
-                let _ = SetForegroundWindow(owner);
-            }
-        }
-
+        self.modal_owner
+            .release(self.hwnd, crate::modal_owner::RestoreStage::Destroy);
         if let Some(callback) = callback {
             callback();
         }
@@ -536,6 +701,7 @@ impl WindowsWindowInner {
     ) -> Option<isize> {
         self.state.pending_caption_cancel.set(None);
         // SAFETY: The receiving HWND belongs to this UI thread.
+        self.state.pointer_capture.begin();
         unsafe { SetCapture(handle) };
 
         let Some(mut func) = self.state.callbacks.input.take() else {
@@ -566,11 +732,41 @@ impl WindowsWindowInner {
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // A button-up already in the native queue must not accept a drop after
+        // unexpected capture loss. Keep its posted cancellation authoritative.
+        if self
+            .state
+            .pointer_capture
+            .has_pending_cancel(self.state.pointer_capture.own_generation.get())
+        {
+            self.release_pointer_capture(CaptureReleaseReason::Cancelled);
+            return Some(0);
+        }
         // Client presses take the capture too; keep it while a caption press
         // still owns it.
         if !self.state.caption_button_press.get().is_held() {
             // SAFETY: Release the client press's capture on the receiving UI thread.
-            unsafe { ReleaseCapture().log_err() };
+            self.release_pointer_capture(CaptureReleaseReason::MouseUp);
+            if let Some((target, _, position)) = self.internal_drag_target(handle, lparam) {
+                let modifiers = current_modifiers();
+                dispatch_input_to_window(
+                    &target,
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: Some(button),
+                        modifiers,
+                    }),
+                );
+                let input = PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: self.state.click_state.current_count.get(),
+                });
+                if let Some(handled) = dispatch_input_to_window(&target, input) {
+                    return Some(if handled { 0 } else { 1 });
+                }
+            }
         }
 
         let position = POINT {
@@ -685,7 +881,7 @@ impl WindowsWindowInner {
         if target_handle.is_invalid() || target_handle == source {
             return None;
         }
-        let target = window_from_hwnd(target_handle)?;
+        let target = self.resources.registry.get(target_handle)?;
         if !Rc::ptr_eq(
             &self.state.internal_drag_active,
             &target.state.internal_drag_active,
@@ -724,7 +920,7 @@ impl WindowsWindowInner {
             PostMessageW(
                 Some(self.get_raw_handle()),
                 WM_GPUI_POINTER_CANCELLED,
-                WPARAM(self.validation_number),
+                WPARAM(self.resources.validation_number),
                 LPARAM(generation as isize),
             )
         }
@@ -732,7 +928,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_pointer_cancelled_msg(&self, wparam: WPARAM, lparam: LPARAM) {
-        if wparam.0 != self.validation_number {
+        if wparam.0 != self.resources.validation_number {
             return;
         }
         let generation = lparam.0 as usize;
@@ -1467,7 +1663,18 @@ impl WindowsWindowInner {
         self.mouse_up(handle, button, position, Some(wparam.0 as u32))
     }
 
-    fn handle_set_cursor(&self, lparam: LPARAM) -> Option<isize> {
+    fn handle_set_cursor(&self, handle: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        if self.state.pointer_lock.borrow().active() {
+            unsafe { SetCursor(None) };
+            return Some(1);
+        }
+        let target = HWND(wparam.0 as _);
+        if crate::native_cursor::native_child_owns_cursor(handle, target) {
+            // DefWindowProc asks the parent before applying a child's cursor.
+            // Returning FALSE without SetCursor keeps the native input path intact.
+            log::trace!(target: "gpui::native_cursor", "native WM_SETCURSOR owner={} source={} hit={}", handle.0 as usize, target.0 as usize, lparam.loword());
+            return Some(0);
+        }
         let resizing = matches!(
             lparam.loword() as u32,
             HTLEFT
@@ -1600,7 +1807,6 @@ impl WindowsWindowInner {
             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
-            WM_GPUI_START_EXTERNAL_DRAG => self.handle_start_external_drag(handle),
             WM_GPUI_START_WINDOW_DRAG => {
                 self.start_window_drag(handle, lparam.0 as u32);
                 Some(0)
@@ -1679,33 +1885,6 @@ impl WindowsWindowInner {
                 .log_err();
             }
         }
-    }
-
-    fn handle_start_external_drag(self: &Rc<Self>, handle: HWND) -> Option<isize> {
-        let global = self.state.pending_external_drag.take()?;
-        start_file_drag(handle, global).log_err();
-        // GPUI handed its drag to the platform when it accepted this drag, and only `Ended`
-        // gives it back. When this message is handled in a nested message loop while the
-        // input callback is running, deliver `Ended` once that update completes instead.
-        let ended = PlatformInput::FileDrop(FileDropEvent::Ended);
-        if let Some(mut func) = self.state.callbacks.input.take() {
-            func(ended);
-            self.state.callbacks.input.set(Some(func));
-        } else {
-            let this = self.clone();
-            self.resources
-                .executor
-                .spawn(async move {
-                    if let Some(mut func) = this.state.callbacks.input.take() {
-                        func(ended);
-                        this.state.callbacks.input.set(Some(func));
-                    } else {
-                        log::error!("dropped FileDropEvent::Ended: input callback is in use");
-                    }
-                })
-                .detach();
-        }
-        Some(0)
     }
 
     #[cfg(feature = "d3d11")]
@@ -1964,6 +2143,29 @@ where
             Some(f(keystroke.0, keystroke.1))
         }
     }
+}
+
+fn dispatch_ime_composition(
+    flags: u32,
+    mut read_text: impl FnMut(IME_COMPOSITION_STRING) -> Option<Vec<u16>>,
+    mut caret: impl FnMut(&[u16]) -> std::ops::Range<usize>,
+    mut commit: impl FnMut(&[u16]) -> Option<()>,
+    mut mark: impl FnMut(&[u16], Option<std::ops::Range<usize>>) -> Option<()>,
+) -> Option<isize> {
+    if flags == 0 {
+        // Japanese IMEs can cancel composition with a zero flag message.
+        commit(&[])?;
+        return Some(0);
+    }
+    if flags & GCS_RESULTSTR.0 > 0 {
+        commit(&read_text(GCS_RESULTSTR)?)?;
+    }
+    if flags & (GCS_COMPSTR.0 | GCS_CURSORPOS.0) > 0 {
+        let text = read_text(GCS_COMPSTR)?;
+        let selected = (!text.is_empty() && flags & GCS_CURSORPOS.0 > 0).then(|| caret(&text));
+        mark(&text, selected)?;
+    }
+    (flags & (GCS_RESULTSTR.0 | GCS_COMPSTR.0 | GCS_CURSORPOS.0) > 0).then_some(0)
 }
 
 fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) -> Option<Vec<u16>> {
