@@ -168,3 +168,12 @@ Cross compilation does not establish native Windows/macOS acceptance or native
 D3D/Metal shader compilation. Before release, run the included visible macOS
 lifecycle/KVO fixtures and Windows overlay, modal-owner, clipboard and planar
 video fixtures on those operating systems. Linux tests do not replace them.
+
+### Windows modal cursor ownership
+
+A disabled owner can retain hover while its modal dialog receives mouse input.
+Check native hover and enabled state before publishing a cursor on redraw, so
+a button under the last owner position cannot override the dialog's text cursor.
+Added a disabled-owner regression test. Windows GNU cross-check with tests
+(`cargo +stable check --target x86_64-pc-windows-gnu -p gpui_platform_windows --tests`),
+scoped rustfmt and release note checks passed on Linux. Native execution pending.

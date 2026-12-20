@@ -532,7 +532,8 @@ impl WindowsWindowInner {
     }
 
     pub(crate) fn is_hovered(&self) -> bool {
-        self.state.hovered.get()
+        // SAFETY: Query the live window on its owning UI thread.
+        self.state.hovered.get() && unsafe { IsWindowEnabled(self.hwnd) }.as_bool()
     }
 
     #[cfg(test)]
@@ -3934,6 +3935,25 @@ mod tests {
         assert_eq!(immediate, arrow);
         assert!(hidden.is_some_and(|cursor| cursor.is_invalid()));
         assert_eq!(restored, Some(arrow));
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_modal_owner_cannot_publish_a_stale_hover_cursor() -> anyhow::Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+
+        let hovered = with_custom_title_bar(|_, hwnd, _, platform| {
+            let owner = platform.window_for_test(hwnd).unwrap();
+            // SAFETY: The test owns this HWND and restores it before teardown.
+            unsafe {
+                let _ = EnableWindow(hwnd, false);
+                owner.state.hovered.set(true);
+                let hovered = owner.is_hovered();
+                let _ = EnableWindow(hwnd, true);
+                hovered
+            }
+        })?;
+        assert!(!hovered);
         Ok(())
     }
 

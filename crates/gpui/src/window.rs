@@ -6855,6 +6855,12 @@ impl Window {
     }
 
     fn reset_cursor_style(&self, cx: &mut App) {
+        // A modal dialog can disable its owner before Windows delivers mouse leave.
+        // Don't let a repaint of that owner overwrite the dialog's shared cursor.
+        #[cfg(target_os = "windows")]
+        if !cx.is_test() && !self.platform_window.is_hovered() {
+            return;
+        }
         if self.is_window_hovered() {
             // A drag can start before the next paint records its cursor in the frame.
             let style = cx
