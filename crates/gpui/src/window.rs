@@ -2437,6 +2437,12 @@ impl Window {
             })
         });
         let window_control_hit_test = Rc::new(Cell::new(None));
+        #[cfg(any(
+            target_os = "windows",
+            test,
+            feature = "test-support",
+            feature = "bench-support"
+        ))]
         {
             let test = window_control_hit_test.clone();
             let hit_test = Box::new(move || test.get());

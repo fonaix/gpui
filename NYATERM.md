@@ -1,5 +1,12 @@
 # NyaTerm standalone GPUI fork
 
+## Non-Windows builds (2026-12-20)
+
+Register the window control callback on Windows and in builds that expose
+TestWindow. Ordinary Linux builds failed because PlatformWindow lacked as_test.
+Verified on Linux x64 with cargo check --locked -p gpui both with default
+features and with --features test-support. The release notes check passed.
+
 ## Upstream synchronization (2026-12-20)
 
 Rebased the nyaterm series from zed-industries/gpui@b0c463b31c2548c3387f92b499a9b180a73968be
