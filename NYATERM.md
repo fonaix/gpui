@@ -1,5 +1,11 @@
 # NyaTerm standalone GPUI fork
 
+## Registry and texture regression coverage
+
+Restored coverage for stale HWND mappings, re-registration and destruction,
+and for native atlas allocation after a GPU validation error. Both targeted
+tests passed on Windows x64 with the current registry and atlas APIs.
+
 ## Windows initial placement
 
 Preserve maximized placement after launcher overrides without forcing a

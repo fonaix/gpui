@@ -5135,7 +5135,7 @@ mod tests {
         inspect_window_on(platform, window_bounds, titlebar, inspect)
     }
 
-    fn inspect_window_on<T: 'static>(
+    pub(super) fn inspect_window_on<T: 'static>(
         platform: std::rc::Rc<crate::WindowsPlatform>,
         window_bounds: impl FnOnce(Bounds<gpui::Pixels>) -> gpui::WindowBounds + 'static,
         titlebar: Option<gpui::TitlebarOptions>,

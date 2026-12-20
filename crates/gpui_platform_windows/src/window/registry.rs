@@ -257,3 +257,47 @@ impl VsyncWindows {
         needs_vsync
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::inspect_window_on;
+    use crate::WindowsPlatform;
+    use gpui::WindowBounds;
+    use std::rc::{Rc, Weak};
+    use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+    #[test]
+    fn internal_drag_registry_rejects_expired_destroyed_and_reused_handles() -> anyhow::Result<()> {
+        let platform = Rc::new(WindowsPlatform::for_window_tests()?);
+        inspect_window_on(
+            platform.clone(),
+            WindowBounds::Windowed,
+            None,
+            async move |_, hwnd, _| {
+                let live = platform.window_for_test(hwnd).unwrap();
+                let registry = &live.resources.registry;
+                let vsync = registry.vsync_windows().upgrade().unwrap();
+                // Simulate a stale weak mapping at exactly the handle the OS reused.
+                // Keep the native window live so we need not rely on HWND reuse timing.
+                registry
+                    .windows
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|(h, _)| *h == hwnd)
+                    .unwrap()
+                    .1 = Weak::new();
+                anyhow::ensure!(registry.get(hwnd).is_none());
+                registry.remove(hwnd);
+                anyhow::ensure!(!vsync.contains(hwnd));
+                registry.register(&live)?;
+                anyhow::ensure!(Rc::ptr_eq(&registry.get(hwnd).unwrap(), &live));
+                anyhow::ensure!(vsync.contains(hwnd));
+                // SAFETY: The fixture owns this live HWND on its UI thread.
+                unsafe { DestroyWindow(hwnd)? };
+                anyhow::ensure!(registry.get(hwnd).is_none() && !vsync.contains(hwnd));
+                anyhow::ensure!(registry.register(&live).is_err());
+                Ok(())
+            },
+        )?
+    }
+}

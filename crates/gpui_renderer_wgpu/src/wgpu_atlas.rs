@@ -950,6 +950,47 @@ mod tests {
     }
 
     #[test]
+    fn native_allocation_errors_do_not_poison_later_allocations() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let limit = device.limits().max_texture_dimension_2d;
+        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        let mut state = atlas.state.borrow_mut();
+        // Ask for an invalid GPU extent, without allocating a huge CPU buffer
+        // or exhausting GPU memory. The native error must be captured.
+        state.backend.max_texture_size = limit + 1;
+        assert!(
+            state
+                .backend
+                .push_texture(
+                    Size {
+                        width: DevicePixels((limit + 1) as i32),
+                        height: DevicePixels(1),
+                    },
+                    AtlasTextureKind::Polychrome,
+                    true,
+                    true
+                )
+                .is_none()
+        );
+        state.backend.max_texture_size = limit;
+        assert!(
+            state
+                .backend
+                .push_texture(
+                    Size {
+                        width: DevicePixels(1),
+                        height: DevicePixels(1),
+                    },
+                    AtlasTextureKind::Polychrome,
+                    true,
+                    true
+                )
+                .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn device_replacement_updates_texture_limit() -> anyhow::Result<()> {
         let context = |limit| -> anyhow::Result<_> {
             let (instance, adapter, device, queue) = test_device(Some(limit))?;
