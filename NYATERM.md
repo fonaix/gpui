@@ -1,5 +1,12 @@
 # NyaTerm standalone GPUI fork
 
+## Windows initial placement
+
+Preserve maximized placement after launcher overrides without forcing a
+minimized window to open or an inactive one to take focus. The isolated
+first_show_preserves test failed on SW_SHOWNORMAL before the fix and passed
+all seven startup commands on Windows x64 after the change.
+
 ## Windows shutdown (2026-12-20)
 
 Restore the shutdown APIs lost during upstream synchronization. The hidden

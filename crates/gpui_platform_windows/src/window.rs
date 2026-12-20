@@ -207,6 +207,7 @@ struct WindowsWindowState {
     /// WM_DPICHANGED must only adjust its invisible borders, not scale it again.
     pending_dpi_change_frame: Cell<Option<Bounds<DevicePixels>>>,
     pending_show: Cell<Option<SHOW_WINDOW_CMD>>,
+    maximize_on_first_show: Cell<bool>,
     hwnd: HWND,
     a11y: A11yState,
     mouse_position: Cell<Point<Pixels>>,
@@ -294,6 +295,7 @@ impl WindowsWindowState {
             display: Cell::new(display),
             pending_dpi_change_frame: Cell::new(None),
             pending_show: Cell::new(None),
+            maximize_on_first_show: Cell::new(false),
             hwnd,
             direct_manipulation,
             a11y: A11yState::default(),
@@ -808,9 +810,9 @@ impl WindowsWindowInner {
         if !self.is_registered() {
             return;
         }
-        let Some(show) = self.state.pending_show.take() else {
+        if self.state.pending_show.get().is_none() {
             return;
-        };
+        }
         if let Some(mut request_frame) = self.state.callbacks.request_frame.take() {
             request_frame(RequestFrameOptions {
                 require_presentation: true,
@@ -821,12 +823,19 @@ impl WindowsWindowInner {
         if !self.is_registered() {
             return;
         }
+        // A frame callback can request a different placement.
+        let Some(show) = self.state.pending_show.take() else {
+            return;
+        };
         // SAFETY: The frame callback returned without closing this window.
+        // Recheck registration after ShowWindow, which dispatches messages.
         unsafe {
             let _ = ShowWindow(self.hwnd, show);
             // STARTUPINFO can override the first ShowWindow command. Respect
             // minimized launches and only correct an ordinary visible window.
-            if show == SW_SHOWMAXIMIZED
+            if self.is_registered()
+                && self.state.maximize_on_first_show.replace(false)
+                && !self.state.is_fullscreen()
                 && IsWindowVisible(self.hwnd).as_bool()
                 && !IsIconic(self.hwnd).as_bool()
                 && !IsZoomed(self.hwnd).as_bool()
@@ -899,6 +908,11 @@ impl WindowResources {
             SW_SHOW
         };
         this.state.pending_show.set(Some(show));
+        // STARTUPINFO can change the restore frame during ShowWindow. Keep the
+        // original intent separately until that call has returned.
+        this.state
+            .maximize_on_first_show
+            .set(show == SW_SHOW && matches!(params.window_bounds, WindowBounds::Maximized(_)));
 
         if params.show {
             // Presenting the first frame and `ShowWindow` both need `App` to be
@@ -1450,6 +1464,7 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn minimize(&self) {
+        self.state.maximize_on_first_show.set(false);
         if self.state.pending_show.get().is_some() {
             self.state.pending_show.set(Some(SW_SHOWMINNOACTIVE));
             return;
@@ -1465,17 +1480,20 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn zoom(&self) {
+        self.state.maximize_on_first_show.set(false);
         // SAFETY: The window is live and belongs to this UI thread.
         if unsafe { IsWindowVisible(self.inner.hwnd) }.as_bool() {
             self.inner.toggle_maximize();
         } else if self.state.pending_show.get().is_some() {
             // Windows can't maximize a hidden window without showing it,
             // so maximize it when it is first shown.
+            self.state.maximize_on_first_show.set(true);
             self.state.pending_show.set(Some(SW_SHOWMAXIMIZED));
         }
     }
 
     fn toggle_fullscreen(&self) {
+        self.state.maximize_on_first_show.set(false);
         self.inner.toggle_fullscreen();
     }
 
@@ -2677,6 +2695,8 @@ fn window_cloaked(hwnd: HWND) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     mod input;
+    #[cfg(feature = "d3d11")]
+    mod startup;
 
     use super::{CaptionButton, ClickState, WindowBorderOffset, system_backdrop};
     use anyhow::Context as _;
