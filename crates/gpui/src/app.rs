@@ -1986,6 +1986,27 @@ impl App {
         }))
     }
 
+    /// Installs the synchronous Windows shutdown query handler. The argument
+    /// indicates a critical shutdown. Return false to block a normal request.
+    /// The callback may run while the app is borrowed and must not re-enter it.
+    #[cfg(target_os = "windows")]
+    pub fn on_system_shutdown(&self, callback: impl FnMut(bool) -> bool + 'static) {
+        self.platform.on_system_shutdown(Box::new(callback));
+    }
+
+    /// Reports whether Windows confirmed or cancelled shutdown before quit
+    /// processing. The callback must not re-enter the app.
+    #[cfg(target_os = "windows")]
+    pub fn on_system_shutdown_end(&self, callback: impl FnMut(bool) + 'static) {
+        self.platform.on_system_shutdown_end(Box::new(callback));
+    }
+
+    /// Sets or clears the reason displayed by Windows when shutdown is blocked.
+    #[cfg(target_os = "windows")]
+    pub fn set_system_shutdown_reason(&self, reason: Option<&str>) {
+        self.platform.set_system_shutdown_reason(reason);
+    }
+
     /// Invokes a handler when the system is about to sleep.
     ///
     /// The platform gives the process only a short time before suspending, so

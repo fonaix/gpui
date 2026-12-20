@@ -27,6 +27,7 @@ use windows::{
             Com::*,
             Ole::*,
             Power::*,
+            Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             SystemInformation::*,
             SystemServices::{GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION},
             Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
@@ -120,6 +121,8 @@ struct PlatformCallbacks {
     reopen: Cell<Option<Box<dyn FnMut()>>>,
     app_menu_action: Cell<Option<Box<dyn FnMut(&dyn Action)>>>,
     keyboard_layout_change: Cell<Option<Box<dyn FnMut()>>>,
+    system_shutdown: Cell<Option<Box<dyn FnMut(bool) -> bool>>>,
+    system_shutdown_end: Cell<Option<Box<dyn FnMut(bool)>>>,
     system_sleep: Cell<Option<Box<dyn FnMut()>>>,
     system_wake: Cell<Option<Box<dyn FnMut()>>>,
     power_mode_change: Cell<Option<Box<dyn FnMut()>>>,
@@ -833,6 +836,35 @@ impl Platform for WindowsPlatform {
         self.inner.state.callbacks.reopen.set(Some(callback));
     }
 
+    fn on_system_shutdown(&self, callback: Box<dyn FnMut(bool) -> bool>) {
+        self.inner
+            .state
+            .callbacks
+            .system_shutdown
+            .set(Some(callback));
+    }
+
+    fn on_system_shutdown_end(&self, callback: Box<dyn FnMut(bool)>) {
+        self.inner
+            .state
+            .callbacks
+            .system_shutdown_end
+            .set(Some(callback));
+    }
+
+    fn set_system_shutdown_reason(&self, reason: Option<&str>) {
+        // SAFETY: This thread owns the hidden broadcast window. Windows copies
+        // the reason before the temporary UTF-16 string is dropped.
+        unsafe {
+            match reason {
+                Some(reason) => {
+                    ShutdownBlockReasonCreate(self.handle, &HSTRING::from(reason)).log_err()
+                }
+                None => ShutdownBlockReasonDestroy(self.handle).log_err(),
+            };
+        }
+    }
+
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>) {
         self.inner.state.callbacks.system_sleep.set(Some(callback));
     }
@@ -1275,8 +1307,28 @@ impl WindowsPlatformInner {
             }
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(),
-            WM_QUERYENDSESSION => Some(1),
-            WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
+            WM_QUERYENDSESSION => {
+                let critical = lparam.0 as u32 & ENDSESSION_CRITICAL != 0;
+                let mut allow = true;
+                self.with_callback(
+                    |callbacks| &callbacks.system_shutdown,
+                    |callback| allow = callback(critical),
+                );
+                Some(isize::from(critical || allow))
+            }
+            WM_ENDSESSION => {
+                let ending = wparam.0 != 0;
+                // The quit handler must see the confirmed shutdown state.
+                self.with_callback(
+                    |callbacks| &callbacks.system_shutdown_end,
+                    |callback| callback(ending),
+                );
+                if ending {
+                    self.handle_end_session()
+                } else {
+                    Some(0)
+                }
+            }
             _ => None,
         };
         if let Some(result) = handled {
@@ -2283,6 +2335,44 @@ mod tests {
         unsafe { CredFree(credentials as *const _ as _) };
         unsafe { CredDeleteW(target_name, CRED_TYPE_GENERIC, None) }.unwrap();
         result.unwrap()
+    }
+
+    #[test]
+    fn shutdown_query_can_be_vetoed_and_cancelled_before_quit() {
+        use super::WindowsPlatform;
+        use gpui::Platform as _;
+        use std::{cell::Cell, rc::Rc};
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{
+                ENDSESSION_CRITICAL, SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION,
+            },
+        };
+
+        let platform = WindowsPlatform::new(true).unwrap();
+        // SAFETY: The platform owns this hidden window on the calling thread.
+        let send = |message, flags: u32| unsafe {
+            SendMessageW(
+                platform.handle,
+                message,
+                Some(WPARAM(0)),
+                Some(LPARAM(flags as isize)),
+            )
+            .0
+        };
+        assert_eq!(send(WM_QUERYENDSESSION, 0), 1);
+        let ended = Rc::new(Cell::new(None));
+        platform.on_system_shutdown(Box::new(|critical| critical));
+        platform.on_system_shutdown_end(Box::new({
+            let ended = ended.clone();
+            move |ending| ended.set(Some(ending))
+        }));
+        platform.set_system_shutdown_reason(Some("Active sessions"));
+        assert_eq!(send(WM_QUERYENDSESSION, 0), 0);
+        assert_eq!(send(WM_ENDSESSION, 0), 0);
+        assert_eq!(ended.get(), Some(false));
+        assert_eq!(send(WM_QUERYENDSESSION, ENDSESSION_CRITICAL), 1);
+        platform.set_system_shutdown_reason(None);
     }
 
     #[test]

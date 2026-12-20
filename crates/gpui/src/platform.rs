@@ -496,6 +496,15 @@ pub trait Platform: 'static {
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
+    /// Registers a synchronous Windows session shutdown query handler.
+    #[cfg(target_os = "windows")]
+    fn on_system_shutdown(&self, _callback: Box<dyn FnMut(bool) -> bool>) {}
+    /// Reports Windows session shutdown confirmation or cancellation.
+    #[cfg(target_os = "windows")]
+    fn on_system_shutdown_end(&self, _callback: Box<dyn FnMut(bool)>) {}
+    /// Sets or clears the Windows shutdown block reason.
+    #[cfg(target_os = "windows")]
+    fn set_system_shutdown_reason(&self, _reason: Option<&str>) {}
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, _callback: Box<dyn FnMut()>) {}
     /// Registers the callback invoked when the system resumes from sleep.

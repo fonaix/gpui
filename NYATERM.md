@@ -1,5 +1,14 @@
 # NyaTerm standalone GPUI fork
 
+## Windows shutdown (2026-12-20)
+
+Restore the shutdown APIs lost during upstream synchronization. The hidden
+broadcast window handles session queries and reports cancellation or confirmation
+before the quit handler runs. Applications can register a Windows block reason.
+Cross-checked gpui_platform_windows with --tests --features test-support and
+the NyaTerm App call sites without test support on x86_64-pc-windows-gnu.
+Native Windows execution is still required to verify OS shutdown behavior.
+
 ## Non-Windows builds (2026-12-20)
 
 Register the window control callback on Windows and in builds that expose
