@@ -1994,6 +1994,17 @@ impl App {
         self.platform.on_system_shutdown(Box::new(callback));
     }
 
+    /// Replaces the handler registered by [Self::on_system_shutdown] or a prior
+    /// call to this method. Return false to veto. Critical requests always pass.
+    /// The handler runs synchronously and must not re-enter the application.
+    #[cfg(target_os = "windows")]
+    pub fn on_windows_shutdown_query(
+        &self,
+        callback: impl FnMut(crate::WindowsShutdownKind) -> bool + 'static,
+    ) {
+        self.platform.on_windows_shutdown_query(Box::new(callback));
+    }
+
     /// Reports whether Windows confirmed or cancelled shutdown before quit
     /// processing. The callback must not re-enter the app.
     #[cfg(target_os = "windows")]

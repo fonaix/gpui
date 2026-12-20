@@ -219,6 +219,8 @@ pub use inspector::{Inspector, InspectorElementPath, InspectorRenderer, inspecto
 #[expect(deprecated)]
 pub use interactive::ScrollWheelEvent;
 pub use interactive::{PointerCancelEvent, PointerCancelReason, PointerLockEvent};
+#[cfg(target_os = "windows")]
+pub use platform::WindowsShutdownKind;
 pub use platform::{DynamicTextureUpdate, OwnedTextureBytes};
 pub use virtual_file::{
     DeferredVirtualFileDragPayload, NativeFileDragEvent, NativeFileDragObserver,

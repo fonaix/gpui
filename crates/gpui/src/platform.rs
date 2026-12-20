@@ -398,6 +398,21 @@ bitflags::bitflags! {
 
 pub use platform_info::{OperatingSystem, PlatformInfo, PlatformTarget};
 
+/// Reason for a Windows session-end query. Critical requests take precedence
+/// over logoff, then application servicing, when Windows combines flags.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsShutdownKind {
+    /// Ordinary machine shutdown or restart.
+    ShutdownOrRestart,
+    /// Windows is ending the current user's session.
+    Logoff,
+    /// Restart Manager or system maintenance needs the process to exit.
+    CloseApp,
+    /// The process cannot veto this request.
+    Critical,
+}
+
 #[expect(missing_docs)]
 pub trait Platform: 'static {
     // region: Shared
@@ -499,6 +514,9 @@ pub trait Platform: 'static {
     /// Registers a synchronous Windows session shutdown query handler.
     #[cfg(target_os = "windows")]
     fn on_system_shutdown(&self, _callback: Box<dyn FnMut(bool) -> bool>) {}
+    /// Replaces the synchronous shutdown query handler with a typed handler.
+    #[cfg(target_os = "windows")]
+    fn on_windows_shutdown_query(&self, _callback: Box<dyn FnMut(WindowsShutdownKind) -> bool>) {}
     /// Reports Windows session shutdown confirmation or cancellation.
     #[cfg(target_os = "windows")]
     fn on_system_shutdown_end(&self, _callback: Box<dyn FnMut(bool)>) {}

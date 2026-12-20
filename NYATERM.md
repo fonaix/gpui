@@ -6,6 +6,15 @@ Restored coverage for stale HWND mappings, re-registration and destruction,
 and for native atlas allocation after a GPU validation error. Both targeted
 tests passed on Windows x64 with the current registry and atlas APIs.
 
+## Typed Windows shutdown queries
+
+Share a callback slot between the legacy boolean API and a typed shutdown
+query so applications can exclude logoff and servicing. Force critical
+requests through and deduplicate block reason updates. On Windows x64,
+48 targeted platform tests passed in isolated processes, including native
+reason queries, cancellation and confirmation ordering. Release notes
+passed verification. No real system shutdown was performed.
+
 ## Windows initial placement
 
 Preserve maximized placement after launcher overrides without forcing a

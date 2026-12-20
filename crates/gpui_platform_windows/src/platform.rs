@@ -74,6 +74,7 @@ pub struct WindowsPlatform {
     has_package_identity: bool,
     app_identity: RefCell<Option<(String, String)>>,
     system_notifications: RefCell<SystemNotificationState>,
+    shutdown_reason: RefCell<Option<String>>,
     text_scale_listener: RefCell<Option<TextScaleListener>>,
 }
 
@@ -121,7 +122,7 @@ struct PlatformCallbacks {
     reopen: Cell<Option<Box<dyn FnMut()>>>,
     app_menu_action: Cell<Option<Box<dyn FnMut(&dyn Action)>>>,
     keyboard_layout_change: Cell<Option<Box<dyn FnMut()>>>,
-    system_shutdown: Cell<Option<Box<dyn FnMut(bool) -> bool>>>,
+    system_shutdown: Cell<Option<Box<dyn FnMut(gpui::WindowsShutdownKind) -> bool>>>,
     system_shutdown_end: Cell<Option<Box<dyn FnMut(bool)>>>,
     system_sleep: Cell<Option<Box<dyn FnMut()>>>,
     system_wake: Cell<Option<Box<dyn FnMut()>>>,
@@ -308,6 +309,7 @@ impl WindowsPlatform {
             has_package_identity: has_package_identity(),
             app_identity: RefCell::new(None),
             system_notifications: RefCell::new(system_notifications),
+            shutdown_reason: RefCell::new(None),
             text_scale_listener: RefCell::new(None),
         })
     }
@@ -836,7 +838,16 @@ impl Platform for WindowsPlatform {
         self.inner.state.callbacks.reopen.set(Some(callback));
     }
 
-    fn on_system_shutdown(&self, callback: Box<dyn FnMut(bool) -> bool>) {
+    fn on_system_shutdown(&self, mut callback: Box<dyn FnMut(bool) -> bool>) {
+        self.on_windows_shutdown_query(Box::new(move |kind| {
+            callback(kind == gpui::WindowsShutdownKind::Critical)
+        }));
+    }
+
+    fn on_windows_shutdown_query(
+        &self,
+        callback: Box<dyn FnMut(gpui::WindowsShutdownKind) -> bool>,
+    ) {
         self.inner
             .state
             .callbacks
@@ -853,15 +864,23 @@ impl Platform for WindowsPlatform {
     }
 
     fn set_system_shutdown_reason(&self, reason: Option<&str>) {
+        if self.shutdown_reason.borrow().as_deref() == reason {
+            return;
+        }
         // SAFETY: This thread owns the hidden broadcast window. Windows copies
-        // the reason before the temporary UTF-16 string is dropped.
+        // the reason. Hold no borrow across calls into the window manager.
         unsafe {
-            match reason {
-                Some(reason) => {
-                    ShutdownBlockReasonCreate(self.handle, &HSTRING::from(reason)).log_err()
-                }
-                None => ShutdownBlockReasonDestroy(self.handle).log_err(),
-            };
+            if self.shutdown_reason.borrow().is_some() {
+                ShutdownBlockReasonDestroy(self.handle).log_err();
+                self.shutdown_reason.replace(None);
+            }
+            if let Some(reason) = reason
+                && ShutdownBlockReasonCreate(self.handle, &HSTRING::from(reason))
+                    .log_err()
+                    .is_some()
+            {
+                self.shutdown_reason.replace(Some(reason.to_owned()));
+            }
         }
     }
 
@@ -1308,13 +1327,23 @@ impl WindowsPlatformInner {
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(),
             WM_QUERYENDSESSION => {
-                let critical = lparam.0 as u32 & ENDSESSION_CRITICAL != 0;
+                use gpui::WindowsShutdownKind;
+                let flags = lparam.0 as u32;
+                let kind = if flags & ENDSESSION_CRITICAL != 0 {
+                    WindowsShutdownKind::Critical
+                } else if flags & ENDSESSION_LOGOFF != 0 {
+                    WindowsShutdownKind::Logoff
+                } else if flags & ENDSESSION_CLOSEAPP != 0 {
+                    WindowsShutdownKind::CloseApp
+                } else {
+                    WindowsShutdownKind::ShutdownOrRestart
+                };
                 let mut allow = true;
                 self.with_callback(
                     |callbacks| &callbacks.system_shutdown,
-                    |callback| allow = callback(critical),
+                    |callback| allow = callback(kind),
                 );
-                Some(isize::from(critical || allow))
+                Some(isize::from(kind == WindowsShutdownKind::Critical || allow))
             }
             WM_ENDSESSION => {
                 let ending = wparam.0 != 0;
@@ -2373,6 +2402,99 @@ mod tests {
         assert_eq!(ended.get(), Some(false));
         assert_eq!(send(WM_QUERYENDSESSION, ENDSESSION_CRITICAL), 1);
         platform.set_system_shutdown_reason(None);
+    }
+
+    #[test]
+    fn shutdown_kinds_reasons_and_confirmation_order() {
+        use super::WindowsPlatform;
+        use gpui::{Platform as _, WindowsShutdownKind as Kind};
+        use std::{cell::RefCell, rc::Rc};
+        use windows::{
+            Win32::{
+                Foundation::{LPARAM, WPARAM},
+                System::Shutdown::ShutdownBlockReasonQuery,
+                UI::WindowsAndMessaging::{
+                    ENDSESSION_CLOSEAPP, ENDSESSION_CRITICAL, ENDSESSION_LOGOFF, SendMessageW,
+                    WM_ENDSESSION, WM_QUERYENDSESSION,
+                },
+            },
+            core::PWSTR,
+        };
+        let platform = WindowsPlatform::new(true).unwrap();
+        // SAFETY: This thread owns the hidden target window and sends scalar messages.
+        let send = |msg, wp, lp: u32| unsafe {
+            SendMessageW(
+                platform.handle,
+                msg,
+                Some(WPARAM(wp)),
+                Some(LPARAM(lp as isize)),
+            )
+            .0
+        };
+        let query_reason = || {
+            let mut b = [0u16; 256];
+            let mut n = b.len() as u32;
+            // SAFETY: The buffer holds n writable UTF-16 code units.
+            unsafe {
+                ShutdownBlockReasonQuery(platform.handle, Some(PWSTR(b.as_mut_ptr())), &mut n)
+            }
+            .ok()?;
+            Some(
+                String::from_utf16_lossy(&b)
+                    .trim_end_matches('\0')
+                    .to_owned(),
+            )
+        };
+        for reason in ["Active", "Active", "New reason"] {
+            platform.set_system_shutdown_reason(Some(reason));
+            assert_eq!(query_reason().as_deref(), Some(reason));
+        }
+        platform.set_system_shutdown_reason(None);
+        platform.set_system_shutdown_reason(None);
+        assert!(query_reason().unwrap_or_default().is_empty());
+        platform.on_system_shutdown(Box::new(|_| true));
+        for (flags, expected) in [
+            (0, Kind::ShutdownOrRestart),
+            (ENDSESSION_CLOSEAPP, Kind::CloseApp),
+            (ENDSESSION_LOGOFF, Kind::Logoff),
+            (ENDSESSION_CLOSEAPP | ENDSESSION_LOGOFF, Kind::Logoff),
+            (
+                ENDSESSION_CRITICAL | ENDSESSION_LOGOFF | ENDSESSION_CLOSEAPP,
+                Kind::Critical,
+            ),
+        ] {
+            let observed = Rc::new(std::cell::Cell::new(None));
+            let sink = observed.clone();
+            platform.on_windows_shutdown_query(Box::new(move |kind| {
+                sink.set(Some(kind));
+                false
+            }));
+            assert_eq!(
+                send(WM_QUERYENDSESSION, 0, flags),
+                isize::from(expected == Kind::Critical)
+            );
+            assert_eq!(observed.get(), Some(expected));
+        }
+        platform.on_system_shutdown(Box::new(|_| true));
+        assert_eq!(send(WM_QUERYENDSESSION, 0, 0), 1);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let e = events.clone();
+        platform.on_system_shutdown_end(Box::new(move |ending| {
+            e.borrow_mut()
+                .push(if ending { "confirmed" } else { "cancelled" })
+        }));
+        let e = events.clone();
+        platform.on_quit(Box::new(move || {
+            e.borrow_mut().push("quit");
+            false
+        }));
+        send(WM_ENDSESSION, 0, 0);
+        assert_eq!(events.borrow().as_slice(), ["cancelled"]);
+        send(WM_ENDSESSION, 1, 0);
+        assert_eq!(
+            events.borrow().as_slice(),
+            ["cancelled", "confirmed", "quit"]
+        );
     }
 
     #[test]
