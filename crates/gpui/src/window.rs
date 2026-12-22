@@ -8017,6 +8017,12 @@ impl Window {
         self.platform_window.minimize();
     }
 
+    /// Take the window's content off screen without minimizing or destroying it,
+    /// or put it back on screen. Returns whether the platform supports it.
+    pub fn set_concealed(&self, concealed: bool) -> bool {
+        self.platform_window.set_concealed(concealed)
+    }
+
     /// Toggle full screen status on the current window at the platform level.
     pub fn toggle_fullscreen(&self) {
         self.platform_window.toggle_fullscreen();
