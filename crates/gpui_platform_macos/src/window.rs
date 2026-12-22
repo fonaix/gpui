@@ -45,12 +45,12 @@ use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSAppearance, NSApplication, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSBeep, NSButton, NSColor, NSDragOperation, NSDraggingContext,
     NSDraggingImageComponent, NSDraggingImageComponentIconKey, NSDraggingItem,
-    NSEventModifierFlags, NSEventType, NSPasteboardWriting, NSRequestUserAttentionType, NSScreen,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement,
-    NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
-    NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWorkspace,
+    NSEventModifierFlags, NSEventType, NSModalSession, NSPasteboardWriting,
+    NSRequestUserAttentionType, NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSWindow, NSWindowAnimationBehavior,
+    NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -695,7 +695,7 @@ static MODAL_SESSIONS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// End a modal session, if it is still live. Returns early for sessions already
 /// ended by the pump, so a late window close cannot end one twice.
-fn end_modal_session(session: *mut AnyObject) {
+fn end_modal_session(session: NSModalSession) {
     {
         let mut sessions = MODAL_SESSIONS.lock();
         let address = session as usize;
@@ -720,7 +720,7 @@ pub(crate) fn pump_modal_sessions() {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let mut finished = Vec::new();
         for address in sessions {
-            let session = address as *mut AnyObject;
+            let session: NSModalSession = address as _;
             let response: objc2_app_kit::NSModalResponse = msg_send![app, runModalSession: session];
             if response != objc2_app_kit::NSModalResponseContinue {
                 finished.push(session);
@@ -797,7 +797,7 @@ struct MacWindowState {
     // raising AccessKit events can synchronously trigger more queries.
     accesskit: Option<Rc<RefCell<AccessKitState>>>,
     // The AppKit modal session if this window is a Dialog. Ended on close.
-    modal_session: Option<*mut AnyObject>,
+    modal_session: Option<NSModalSession>,
     native_views: native_views::NativeViews,
 }
 
@@ -1469,7 +1469,7 @@ impl MacWindow {
                     // A modal session disables the rest of the app at the system
                     // level while leaving this a normal, titled NSWindow with
                     // traffic lights. It is pumped by the app delegate timer.
-                    let session: *mut AnyObject =
+                    let session: NSModalSession =
                         msg_send![app, beginModalSessionForWindow: native_window];
                     if !session.is_null() {
                         MODAL_SESSIONS.lock().push(session as usize);
