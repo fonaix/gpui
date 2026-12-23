@@ -183,3 +183,7 @@ scoped rustfmt and release note checks passed on Linux. Native execution pending
 On top of 00779571, restore xdg_toplevel attributes and wait for configure
 before presenting a withdrawn window again. Only toplevels support withdrawal.
 Validation on Linux includes the gpui_platform_linux library suite.
+
+## Window content override
+
+Replace roots before first layout, suppress overlays and cancel new path prompts during application locks. Regression coverage includes first paint and synchronous registration.

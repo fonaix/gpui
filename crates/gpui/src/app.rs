@@ -1842,6 +1842,9 @@ impl App {
 
                     cx.window_handles.insert(id, window.handle);
                     cx.windows.get_mut(id).unwrap().replace(Box::new(window));
+                    if let Some(policy) = cx.try_global::<crate::WindowContentOverride>() {
+                        (policy.opened)(handle.into(), cx);
+                    }
                     Ok(handle)
                 }
                 Err(e) => {
@@ -2376,6 +2379,11 @@ impl App {
         &self,
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+        if self.has_global::<crate::WindowContentOverride>() {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Ok(None));
+            return rx;
+        }
         self.platform.prompt_for_paths(options)
     }
 
@@ -2390,6 +2398,11 @@ impl App {
         directory: &Path,
         suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
+        if self.has_global::<crate::WindowContentOverride>() {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Ok(None));
+            return rx;
+        }
         self.platform.prompt_for_new_path(directory, suggested_name)
     }
 
@@ -4062,6 +4075,39 @@ mod test {
                 assert_eq!(Some(display.id()), window.display_id());
             })
             .expect("window exists");
+    }
+
+    #[gpui::test]
+    fn replacement_covers_first_frame_and_observes_registered_window(cx: &mut TestAppContext) {
+        use crate::{IntoElement, WindowContentOverride};
+        struct Protected;
+        impl crate::Render for Protected {
+            fn render(
+                &mut self,
+                _: &mut crate::Window,
+                _: &mut crate::Context<Self>,
+            ) -> impl IntoElement {
+                panic!("protected content rendered");
+                #[allow(unreachable_code)]
+                crate::div()
+            }
+        }
+        cx.update(|cx| {
+            cx.set_global(WindowContentOverride {
+                render: |_, _| crate::div().into_any_element(),
+                opened: |handle, cx| {
+                    assert!(cx.windows().contains(&handle));
+                    cx.remove_global::<WindowContentOverride>();
+                },
+            });
+            let handle = cx
+                .open_window_sync(WindowOptions::default(), |_, cx| cx.new(|_| Protected))
+                .unwrap();
+            assert!(!cx.has_global::<WindowContentOverride>());
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
     }
 
     #[gpui::test]
