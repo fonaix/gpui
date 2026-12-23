@@ -720,6 +720,11 @@ pub(crate) fn pump_modal_sessions() {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let mut finished = Vec::new();
         for address in sessions {
+            // A previous runModalSession can dispatch an event that conceals
+            // another dialog and ends its session.
+            if !MODAL_SESSIONS.lock().contains(&address) {
+                continue;
+            }
             let session: NSModalSession = address as _;
             let response: objc2_app_kit::NSModalResponse = msg_send![app, runModalSession: session];
             if response != objc2_app_kit::NSModalResponseContinue {
@@ -798,6 +803,9 @@ struct MacWindowState {
     accesskit: Option<Rc<RefCell<AccessKitState>>>,
     // The AppKit modal session if this window is a Dialog. Ended on close.
     modal_session: Option<NSModalSession>,
+    // Some only while ordered out by set_concealed. Remember whether to
+    // resume a live session, without keeping its owner blocked.
+    concealed_modal: Option<bool>,
     native_views: native_views::NativeViews,
 }
 
@@ -1349,6 +1357,7 @@ impl MacWindow {
                     closed: Arc::new(AtomicBool::new(false)),
                     accesskit: None,
                     modal_session: None,
+                    concealed_modal: None,
                     native_views: native_views::NativeViews::default(),
                 })
             });
@@ -2290,6 +2299,59 @@ impl PlatformWindow for MacWindow {
                 }
             })
             .detach();
+    }
+
+    fn set_concealed(&self, concealed: bool) -> bool {
+        // Ordering a window can re-enter the delegate. Release the state lock
+        // before calling AppKit, and keep the native window alive across calls.
+        let (raw, suspended) = {
+            let state = self.0.lock();
+            (state.native_window, state.concealed_modal)
+        };
+        if concealed == suspended.is_some() {
+            return true;
+        }
+        // SAFETY: MacWindow owns this NSWindow or NSPanel on the main thread.
+        let Some(window) = (unsafe { Retained::retain(raw.cast::<NSWindow>()) }) else {
+            return false;
+        };
+        if concealed {
+            if !window.isVisible() || window.isMiniaturized() {
+                return false;
+            }
+            window.orderOut(None);
+            if window.isVisible() {
+                return false;
+            }
+            let session = self.0.lock().modal_session.take();
+            let resume = session.is_some_and(|session| {
+                let live = MODAL_SESSIONS.lock().contains(&(session as usize));
+                if live {
+                    end_modal_session(session);
+                }
+                live
+            });
+            self.0.lock().concealed_modal = Some(resume);
+        } else {
+            window.orderFront(None);
+            if !window.isVisible() {
+                return false;
+            }
+            if suspended == Some(true) {
+                // SAFETY: same main-thread session lifecycle as WindowKind::Dialog.
+                let session: NSModalSession = unsafe {
+                    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                    msg_send![app, beginModalSessionForWindow: raw]
+                };
+                if session.is_null() {
+                    return false;
+                }
+                MODAL_SESSIONS.lock().push(session as usize);
+                self.0.lock().modal_session = Some(session);
+            }
+            self.0.lock().concealed_modal = None;
+        }
+        true
     }
 
     fn minimize(&self) {

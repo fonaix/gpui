@@ -197,3 +197,10 @@ under Xvfb using WAYLAND_DEBUG. Both cycles detached the buffer and left the
 output, then attached a fresh non-null buffer and entered the output again.
 The first-frame override regression passed with the GPUI library suite (850
 passed), Linux platform tests (94 passed), and Windows GNU test cross-check.
+
+## Concealed macOS dialogs
+
+Suspend the matching live AppKit session when hiding a dialog and restore
+modality on reveal. Keep the NSWindow retained across delegate callbacks.
+The aarch64-apple-darwin test cross-check, window rustfmt check and release
+notes check passed on Linux. Native AppKit interaction still needs validation.
