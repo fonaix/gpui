@@ -590,11 +590,24 @@ impl WindowsWindowInner {
     /// has no notification for a window fully covered by other windows, so
     /// that case reports `Visible`.
     fn visibility(&self) -> WindowVisibility {
-        if is_window_presentable(self.hwnd) {
+        let display_on = match self.resources.platform.upgrade() {
+            Some(platform) => platform.display_on(),
+            None => true,
+        };
+        if display_on && is_window_presentable(self.hwnd) {
             WindowVisibility::Visible
         } else {
             WindowVisibility::Hidden
         }
+    }
+
+    /// A console with no scanout can't present anything: DWM would composite
+    /// each frame on the CPU, which during S0 standby costs a core.
+    fn display_is_off(&self) -> bool {
+        self.resources
+            .platform
+            .upgrade()
+            .is_some_and(|platform| !platform.display_on())
     }
 
     fn new(context: &mut WindowCreateContext, hwnd: HWND) -> Result<Rc<Self>> {
@@ -1579,6 +1592,12 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
+        if self.display_is_off() {
+            // Keep the scene pending instead of submitting it: GPUI re-presents
+            // it on the first frame after the display returns, and the vsync
+            // thread is parked in the meantime.
+            return gpui::DrawOutcome::Deferred;
+        }
         if let Some(overlay) = self.state.native_overlay.borrow().as_ref() {
             overlay.sync();
         }
@@ -4864,9 +4883,9 @@ mod tests {
         let window = NativeWindow::new();
         for value in [1, isize::MAX] {
             unsafe { super::set_window_long(window.0, GWLP_USERDATA, value) };
-            assert!(WindowRegistry::new(1).get(window.0).is_none());
+            assert!(WindowRegistry::for_test(1).get(window.0).is_none());
         }
-        assert!(WindowRegistry::new(1).get(HWND::default()).is_none());
+        assert!(WindowRegistry::for_test(1).get(HWND::default()).is_none());
     }
 
     #[test]
@@ -4874,7 +4893,7 @@ mod tests {
         let window = NativeWindow::new();
         let handle = window.0.0 as isize;
         std::thread::spawn(move || {
-            assert!(WindowRegistry::new(1).get(HWND(handle as _)).is_none());
+            assert!(WindowRegistry::for_test(1).get(HWND(handle as _)).is_none());
         })
         .join()
         .expect("lookup on another thread");
@@ -4923,7 +4942,7 @@ mod tests {
                 handle.trim().parse::<usize>().ok()
             })
             .expect("foreign window handle");
-        let rejected = WindowRegistry::new(1).get(HWND(handle as _)).is_none();
+        let rejected = WindowRegistry::for_test(1).get(HWND(handle as _)).is_none();
         child
             .stdin
             .take()

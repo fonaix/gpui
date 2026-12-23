@@ -6,7 +6,10 @@ use std::{
     os::windows::ffi::{OsStrExt as _, OsStringExt as _},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -29,7 +32,9 @@ use windows::{
             Power::*,
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             SystemInformation::*,
-            SystemServices::{GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION},
+            SystemServices::{
+                GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION,
+            },
             Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
         },
         UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
@@ -70,6 +75,7 @@ pub struct WindowsPlatform {
     handle: HWND,
     suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,
     power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
+    console_display_notification: RefCell<Option<HPOWERNOTIFY>>,
     disable_direct_composition: bool,
     has_package_identity: bool,
     app_identity: RefCell<Option<(String, String)>>,
@@ -113,6 +119,11 @@ struct WindowsPlatformState {
     vsync: RefCell<Option<Arc<VsyncWorker>>>,
     power_mode: Cell<PowerMode>,
     effective_power: RefCell<Option<(power::Registration, Task<()>)>>,
+    /// Whether the console (physical display) is scanning out. Shared with the
+    /// vsync worker, which must neither wait on `DwmFlush` nor present while the
+    /// monitor is off: DWM has no scanout then and composites every submitted
+    /// frame on the CPU.
+    display_on: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -142,6 +153,7 @@ impl WindowsPlatformState {
             vsync: RefCell::new(None),
             power_mode: Cell::new(PowerMode::Unknown),
             effective_power: RefCell::new(None),
+            display_on: Arc::new(AtomicBool::new(true)),
         })
     }
 }
@@ -276,6 +288,19 @@ impl WindowsPlatform {
             .context("CreateWindowExW did not run correctly")??;
         let handle = result?;
         inner.monitor_power_mode(power_subscription);
+        // Console display state is not covered by suspend/resume: an S0 modern
+        // standby session that keeps the machine awake only reports the display
+        // turning off through this setting. Register before any window exists so
+        // the first lock screen is already covered.
+        let console_display_notification = unsafe {
+            // SAFETY: the platform window receives broadcasts until unregistration.
+            RegisterPowerSettingNotification(
+                HANDLE(handle.0),
+                &GUID_CONSOLE_DISPLAY_STATE,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            )
+            .log_err()
+        };
 
         let disable_direct_composition = std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
             .is_ok_and(|value| value == "true" || value == "1");
@@ -305,6 +330,7 @@ impl WindowsPlatform {
             text_system,
             suspend_resume_notification: RefCell::new(None),
             power_saving_notification: RefCell::new(None),
+            console_display_notification: RefCell::new(console_display_notification),
             disable_direct_composition,
             has_package_identity: has_package_identity(),
             app_identity: RefCell::new(None),
@@ -424,13 +450,14 @@ impl WindowsPlatform {
         let worker = Arc::new(VsyncWorker::default());
         self.inner.replace_vsync(Some(worker.clone()));
         let all_windows = self.inner.windows.vsync_windows();
+        let display_on = self.inner.state.display_on.clone();
 
         self.foreground_executor
             .background_executor()
             .dedicated()
             .name("VSyncProvider")
             .spawn(move |_| async move {
-                let vsync_provider = VSyncProvider::new();
+                let vsync_provider = VSyncProvider::new(display_on);
                 worker.run(
                     || vsync_provider.wait_for_vsync(),
                     device_monitor,
@@ -1208,16 +1235,24 @@ impl WindowsPlatformInner {
         }
     }
 
+    /// Whether the console is scanning out. A window can't be presented while it
+    /// isn't: DWM would composite every frame on the CPU.
+    pub(crate) fn display_on(&self) -> bool {
+        self.state.display_on.load(Ordering::Acquire)
+    }
+
     pub(crate) fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         let preferences = self.clipboard_image_preferences.borrow().clone();
         read_from_clipboard(preferences.as_ref())
     }
 
     fn new(context: &PlatformWindowCreateContext, hwnd: HWND) -> Result<Rc<Self>> {
+        let state = WindowsPlatformState::new()?;
+        let windows = WindowRegistry::new(context.validation_number, state.display_on.clone());
         Ok(Rc::new(Self {
-            state: WindowsPlatformState::new()?,
+            state,
             clipboard_image_preferences: RefCell::default(),
-            windows: WindowRegistry::new(context.validation_number),
+            windows,
             appearance_override: Cell::new(None),
             shutting_down: Cell::new(false),
             closing_windows: RefCell::default(),
@@ -1580,6 +1615,18 @@ impl WindowsPlatformInner {
         if matches!(event, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) {
             self.wake_vsync();
         }
+        if event == PBT_POWERSETTINGCHANGE {
+            // SAFETY: Windows supplies the setting for this broadcast only.
+            if let Some(display_on) = unsafe { console_display_state(lparam) } {
+                if self.state.display_on.swap(display_on, Ordering::AcqRel) != display_on {
+                    // Rescan immediately: windows stop being presentable (and the
+                    // vsync thread stops calling DwmFlush) while the console is
+                    // off, and every window is invalidated once it returns.
+                    self.wake_vsync();
+                }
+                return Some(1);
+            }
+        }
         let project: fn(&PlatformCallbacks) -> &Cell<Option<Box<dyn FnMut()>>> = match event {
             PBT_APMSUSPEND => |callbacks| &callbacks.system_sleep,
             PBT_APMRESUMEAUTOMATIC => |callbacks| &callbacks.system_wake,
@@ -1649,6 +1696,26 @@ fn saver_mode(enabled: bool) -> PowerMode {
     }
 }
 
+/// Reads `GUID_CONSOLE_DISPLAY_STATE`: `0` is off, `1` is on, `2` is dimmed.
+///
+/// A dimmed console still scans out, so only "off" stops presentation.
+unsafe fn console_display_state(lparam: LPARAM) -> Option<bool> {
+    let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref()? };
+    if setting.PowerSetting != GUID_CONSOLE_DISPLAY_STATE || setting.DataLength != 4 {
+        return None;
+    }
+    let data = unsafe {
+        std::ptr::addr_of!(setting.Data)
+            .cast::<u32>()
+            .read_unaligned()
+    };
+    match data {
+        0 => Some(false),
+        1 | 2 => Some(true),
+        _ => None,
+    }
+}
+
 unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
     let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref()? };
     if setting.PowerSetting != GUID_POWER_SAVING_STATUS || setting.DataLength != 4 {
@@ -1678,6 +1745,9 @@ impl Drop for WindowsPlatform {
                 UnregisterSuspendResumeNotification(notification).log_err();
             }
             if let Some(notification) = self.power_saving_notification.borrow_mut().take() {
+                UnregisterPowerSettingNotification(notification).log_err();
+            }
+            if let Some(notification) = self.console_display_notification.borrow_mut().take() {
                 UnregisterPowerSettingNotification(notification).log_err();
             }
             DestroyWindow(self.handle)
@@ -2607,6 +2677,69 @@ mod tests {
         assert_eq!(platform.power_mode(), PowerMode::LowPower);
         pump();
         assert_eq!(*events.borrow(), ["power mode"]);
+    }
+
+    #[test]
+    fn console_display_state_controls_presentation() {
+        use super::WindowsPlatform;
+        use windows::{
+            Win32::{
+                Foundation::{LPARAM, WPARAM},
+                System::SystemServices::GUID_CONSOLE_DISPLAY_STATE,
+                UI::WindowsAndMessaging::{
+                    PBT_POWERSETTINGCHANGE, SendMessageW, WM_POWERBROADCAST,
+                },
+            },
+            core::GUID,
+        };
+
+        // `POWERBROADCAST_SETTING` with room for the 4-byte console display state.
+        #[repr(C)]
+        struct ConsoleDisplayState {
+            power_setting: GUID,
+            data_length: u32,
+            data: u32,
+        }
+        let display_state = |state: u32| ConsoleDisplayState {
+            power_setting: GUID_CONSOLE_DISPLAY_STATE,
+            data_length: 4,
+            data: state,
+        };
+
+        let platform = WindowsPlatform::new(true).unwrap();
+        let worker = platform.install_vsync_for_test();
+        let broadcast = |lparam: isize| unsafe {
+            SendMessageW(
+                platform.handle,
+                WM_POWERBROADCAST,
+                Some(WPARAM(PBT_POWERSETTINGCHANGE as usize)),
+                Some(LPARAM(lparam)),
+            )
+            .0
+        };
+
+        assert!(platform.inner.display_on());
+
+        let off = display_state(0);
+        assert_eq!(broadcast(&raw const off as isize), 1);
+        assert!(!platform.inner.display_on());
+
+        // A dimmed console still scans out.
+        let dim = display_state(2);
+        assert_eq!(broadcast(&raw const dim as isize), 1);
+        assert!(platform.inner.display_on());
+
+        let off = display_state(0);
+        broadcast(&raw const off as isize);
+        assert!(!platform.inner.display_on());
+        let on = display_state(1);
+        assert!(
+            worker.woken_by(|| {
+                broadcast(&raw const on as isize);
+            }),
+            "the vsync worker must rescan when the console returns"
+        );
+        assert!(platform.inner.display_on());
     }
 
     #[test]

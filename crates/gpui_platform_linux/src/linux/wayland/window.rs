@@ -129,6 +129,15 @@ pub(super) struct WaylandWindowState {
     maximized: bool,
     /// `Hidden` while the `xdg_toplevel` `suspended` state (xdg-shell v6) is set.
     visibility: WindowVisibility,
+    /// Whether the surface was withdrawn from screen by `set_concealed`: its
+    /// buffer is detached until it is shown again.
+    concealed: bool,
+    remapping: bool,
+    received_configure: bool,
+    min_size: Option<Size<Pixels>>,
+    transient: bool,
+    /// The parent's child-blocking flag before concealment, restored on reveal.
+    concealed_blocking: Option<bool>,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
     client: WaylandClientStatePtr,
@@ -684,6 +693,12 @@ impl WaylandWindowState {
             fullscreen: false,
             maximized: false,
             visibility: WindowVisibility::Visible,
+            concealed: false,
+            remapping: false,
+            received_configure: false,
+            min_size: options.window_min_size,
+            transient: matches!(options.kind, WindowKind::Floating | WindowKind::Dialog),
+            concealed_blocking: None,
             tiling: Tiling::default(),
             window_bounds: bounds,
             in_progress_configure: None,
@@ -963,7 +978,99 @@ impl WaylandWindowStatePtr {
         state.children.values().any(|&blocking| blocking)
     }
 
+    /// Unmapping discards xdg_toplevel attributes. Restore them before
+    /// requesting a fresh configure with a bufferless commit.
+    pub(crate) fn set_concealed(&self, concealed: bool) -> bool {
+        let mut state = self.state.borrow_mut();
+        let Some(toplevel) = state.surface_state.toplevel().cloned() else {
+            return false;
+        };
+        if state.concealed == concealed {
+            return true;
+        }
+        let surface_id = state.surface.id();
+        let parent = state.parent.clone();
+        if concealed {
+            state.concealed_blocking = parent
+                .as_ref()
+                .and_then(|parent| parent.state.borrow().children.get(&surface_id).copied());
+            state.concealed = true;
+            state.remapping = false;
+            state.in_progress_configure = None;
+            state.pending_frame_callback = None;
+            state.redraw_requested = false;
+            // Detach the buffer and commit: the compositor unmaps the surface
+            // and stops showing its last contents.
+            state.surface.attach(None, 0, 0);
+            state.surface.commit();
+            drop(state);
+            // A concealed modal child must not keep blocking its parent's input.
+            if let Some(parent) = parent {
+                let mut parent_state = parent.state.borrow_mut();
+                if let Some(blocking) = parent_state.children.get_mut(&surface_id) {
+                    *blocking = false;
+                }
+            }
+            // Park the frame loop: no frame callbacks are wanted without a buffer.
+            self.frame_loop.set(FrameLoop::Parked);
+        } else {
+            let previous = state.concealed_blocking.take();
+            state.concealed = false;
+            // Weston 14 desktop-shell retains the initial configure and
+            // does not issue a new one on remap. Other compositors require
+            // a new configure before the next buffer can be attached.
+            let reuse_configure = state.globals.weston_desktop && state.received_configure;
+            state.remapping = !reuse_configure;
+            state.resize_throttle = false;
+            state.presentation = PresentationState::Unpresented;
+            self.frame_loop.set(if reuse_configure {
+                FrameLoop::Parked
+            } else {
+                FrameLoop::Unconfigured
+            });
+            toplevel.set_title(state.title.clone());
+            if let Some(id) = &state.app_id {
+                toplevel.set_app_id(id.clone());
+            }
+            if state.transient {
+                toplevel.set_parent(parent.as_ref().and_then(|p| p.toplevel()).as_ref());
+            }
+            if let Some(size) = state.min_size {
+                toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
+            }
+            if let Some(renderer) = &state.renderer {
+                let limit = renderer.max_texture_size() as i32;
+                toplevel.set_max_size(limit, limit);
+            }
+            if state.maximized {
+                toplevel.set_maximized();
+            } else {
+                toplevel.unset_maximized();
+            }
+            if state.fullscreen {
+                toplevel.set_fullscreen(None);
+            }
+            state.surface.commit();
+            state.redraw_requested = true;
+            drop(state);
+            if reuse_configure {
+                self.schedule_frame();
+            }
+            if let (Some(previous), Some(parent)) = (previous, parent) {
+                let mut parent_state = parent.state.borrow_mut();
+                if let Some(blocking) = parent_state.children.get_mut(&surface_id) {
+                    *blocking = previous;
+                }
+            }
+        }
+        true
+    }
+
     pub(crate) fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
+        if self.state.borrow().concealed {
+            self.frame_loop.set(FrameLoop::Parked);
+            return;
+        }
         self.frame_loop.set(FrameLoop::Ticking);
         let mut state = self.state.borrow_mut();
         state.resize_throttle = false;
@@ -1070,6 +1177,9 @@ impl WaylandWindowStatePtr {
     }
 
     pub(crate) fn schedule_frame(&self) {
+        if self.state.borrow().concealed {
+            return;
+        }
         match self.frame_loop.get() {
             FrameLoop::Parked => {
                 self.frame_loop.set(FrameLoop::Scheduled);
@@ -1189,8 +1299,13 @@ impl WaylandWindowStatePtr {
                     }
                 }
             }
-            let state = self.state.borrow_mut();
+            let mut state = self.state.borrow_mut();
             state.surface_state.ack_configure(serial);
+            state.received_configure = true;
+            if state.concealed {
+                return;
+            }
+            state.remapping = false;
 
             let window_geometry = inset_by_tiling(
                 state.bounds.map_origin(|_| px(0.0)),
@@ -1967,6 +2082,10 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn set_concealed(&self, concealed: bool) -> bool {
+        self.0.set_concealed(concealed)
+    }
+
     fn zoom(&self) {
         let state = self.borrow();
         if let Some(toplevel) = state.surface_state.toplevel() {
@@ -2044,6 +2163,17 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        if state.remapping {
+            return gpui::DrawOutcome::Deferred;
+        }
+        if state.concealed {
+            // Never present while withdrawn: attaching a buffer would map the
+            // window again. The reveal redraw renders and presents the frame.
+            state.presentation = PresentationState::Presented;
+            state.redraw_requested = false;
+            self.0.frame_loop.set(FrameLoop::Parked);
+            return gpui::DrawOutcome::Presented;
+        }
         let Some(renderer) = &mut state.renderer else {
             return gpui::DrawOutcome::Presented;
         };

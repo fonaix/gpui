@@ -177,3 +177,30 @@ a button under the last owner position cannot override the dialog's text cursor.
 Added a disabled-owner regression test. Windows GNU cross-check with tests
 (`cargo +stable check --target x86_64-pc-windows-gnu -p gpui_platform_windows --tests`),
 scoped rustfmt and release note checks passed on Linux. Native execution pending.
+
+## Linux dialog concealment
+
+On top of 00779571, restore xdg_toplevel attributes and wait for configure
+before presenting a withdrawn window again. Only toplevels support withdrawal.
+Validation on Linux includes the gpui_platform_linux library suite.
+
+## Window content override
+
+Replace roots before first layout, suppress overlays and cancel new path prompts during application locks. Regression coverage includes first paint and synchronous registration.
+
+## Weston desktop-shell remap
+
+Weston 14.0.2 (xdg_wm_base v5) did not configure an already configured
+toplevel again after withdrawal, even with unset_maximized. Limit configure
+reuse to this desktop-shell family. Validated two hide/reveal cycles on Weston
+under Xvfb using WAYLAND_DEBUG. Both cycles detached the buffer and left the
+output, then attached a fresh non-null buffer and entered the output again.
+The first-frame override regression passed with the GPUI library suite (850
+passed), Linux platform tests (94 passed), and Windows GNU test cross-check.
+
+## Concealed macOS dialogs
+
+Suspend the matching live AppKit session when hiding a dialog and restore
+modality on reveal. Keep the NSWindow retained across delegate callbacks.
+The aarch64-apple-darwin test cross-check, window rustfmt check and release
+notes check passed on Linux. Native AppKit interaction still needs validation.

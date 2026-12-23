@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
 
-use gpui_util::{ResultExt, collections::FxHashSet, maybe};
+use gpui_util::{ResultExt, collections::FxHashMap, maybe};
 use raw_window_handle as rwh;
 use x11rb::{
     connection::Connection,
@@ -300,7 +300,10 @@ impl WmState {
 pub(crate) struct X11WindowState {
     title: String,
     parent: Option<X11WindowStatePtr>,
-    children: FxHashSet<xproto::Window>,
+    /// Modal children mapped to whether they currently block this window. An
+    /// unmapped modal child (for example one withdrawn by the application
+    /// privacy lock) must not keep dropping this window's input.
+    children: FxHashMap<xproto::Window, bool>,
     client: X11ClientStatePtr,
     executor: ForegroundExecutor,
     atoms: XcbAtoms,
@@ -862,7 +865,7 @@ impl X11WindowState {
             Ok(Self {
                 title: title.unwrap_or_default().to_string(),
                 parent,
-                children: FxHashSet::default(),
+                children: FxHashMap::default(),
                 client,
                 executor,
                 display,
@@ -1188,12 +1191,12 @@ impl X11WindowStatePtr {
 
     pub(crate) fn add_child(&self, child: xproto::Window) {
         let mut state = self.state.borrow_mut();
-        state.children.insert(child);
+        state.children.insert(child, true);
     }
 
     pub(crate) fn is_blocked(&self) -> bool {
         let state = self.state.borrow();
-        !state.children.is_empty()
+        state.children.values().any(|&blocking| blocking)
     }
 
     pub(crate) fn close(&self) {
@@ -1206,8 +1209,8 @@ impl X11WindowStatePtr {
         drop(state);
 
         if let Some(client) = client.get_client() {
-            for child in children {
-                if let Some(child_window) = client.get_window(child) {
+            for child in children.keys() {
+                if let Some(child_window) = client.get_window(*child) {
                     child_window.close();
                 }
             }
@@ -1400,7 +1403,17 @@ impl X11WindowStatePtr {
     }
 
     pub(crate) fn set_mapped(&self, is_mapped: bool) {
-        self.state.borrow_mut().is_mapped = is_mapped;
+        let parent = {
+            let mut state = self.state.borrow_mut();
+            state.is_mapped = is_mapped;
+            state.parent.clone()
+        };
+        if let Some(parent) = parent {
+            let mut parent_state = parent.state.borrow_mut();
+            if let Some(blocking) = parent_state.children.get_mut(&self.x_window) {
+                *blocking = is_mapped;
+            }
+        }
     }
 
     pub(super) fn is_hidden_by_wm(&self) -> bool {

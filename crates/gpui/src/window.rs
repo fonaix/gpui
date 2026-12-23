@@ -1280,6 +1280,17 @@ impl WindowGlyphCache {
     }
 }
 
+/// Temporary application-wide replacement for window content, including
+/// first frames. Suppresses GPUI overlays and new platform path prompts.
+/// Refresh windows on install and removal. Native surfaces are caller-owned.
+pub struct WindowContentOverride {
+    /// Replacement root for each window.
+    pub render: fn(AnyWindowHandle, &App) -> AnyElement,
+    /// Called after registration, before returning from open_window_sync.
+    pub opened: fn(AnyWindowHandle, &mut App),
+}
+impl Global for WindowContentOverride {}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -4379,7 +4390,12 @@ impl Window {
         let scale_factor = self.scale_factor();
         #[cfg(feature = "profiler")]
         let request_layout_start = self.window_profiler.now();
-        let mut root_element = self.root.as_ref().unwrap().clone().into_any_element();
+        let replacement = cx.try_global::<WindowContentOverride>();
+        let overridden = replacement.is_some();
+        let mut root_element = match replacement {
+            Some(policy) => (policy.render)(self.handle, cx),
+            None => self.root.as_ref().unwrap().clone().into_any_element(),
+        };
         let root_layout_id = root_element.request_layout(self, cx);
         #[cfg(feature = "profiler")]
         let prepaint_start = self.window_profiler.now();
@@ -4390,7 +4406,11 @@ impl Window {
         root_element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
 
         #[cfg(any(feature = "inspector", debug_assertions))]
-        let inspector_element = self.prepaint_inspector(_inspector_width, cx);
+        let inspector_element = if overridden {
+            None
+        } else {
+            self.prepaint_inspector(_inspector_width, cx)
+        };
 
         self.prepaint_deferred_draws(0, cx);
 
@@ -4398,7 +4418,9 @@ impl Window {
         let mut prompt_element = None;
         let mut active_drag_element = None;
         let mut tooltip_element = None;
-        if let Some(prompt) = self.prompt.take() {
+        if overridden {
+            // Retain pending prompts without routing input to them.
+        } else if let Some(prompt) = self.prompt.take() {
             let mut element = prompt.view.any_view().into_any_element();
             let prompt_layout_id = element.request_layout(self, cx);
             self.layout_engine
@@ -8015,6 +8037,12 @@ impl Window {
     /// Minimize the current window at the platform level.
     pub fn minimize_window(&self) {
         self.platform_window.minimize();
+    }
+
+    /// Take the window's content off screen without minimizing or destroying it,
+    /// or put it back on screen. Returns whether the platform supports it.
+    pub fn set_concealed(&self, concealed: bool) -> bool {
+        self.platform_window.set_concealed(concealed)
     }
 
     /// Toggle full screen status on the current window at the platform level.
