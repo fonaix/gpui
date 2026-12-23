@@ -177,3 +177,9 @@ a button under the last owner position cannot override the dialog's text cursor.
 Added a disabled-owner regression test. Windows GNU cross-check with tests
 (`cargo +stable check --target x86_64-pc-windows-gnu -p gpui_platform_windows --tests`),
 scoped rustfmt and release note checks passed on Linux. Native execution pending.
+
+## Linux dialog concealment
+
+On top of 00779571, restore xdg_toplevel attributes and wait for configure
+before presenting a withdrawn window again. Only toplevels support withdrawal.
+Validation on Linux includes the gpui_platform_linux library suite.

@@ -132,6 +132,9 @@ pub(super) struct WaylandWindowState {
     /// Whether the surface was withdrawn from screen by `set_concealed`: its
     /// buffer is detached until it is shown again.
     concealed: bool,
+    remapping: bool,
+    min_size: Option<Size<Pixels>>,
+    transient: bool,
     /// The parent's child-blocking flag before concealment, restored on reveal.
     concealed_blocking: Option<bool>,
     tiling: Tiling,
@@ -690,6 +693,9 @@ impl WaylandWindowState {
             maximized: false,
             visibility: WindowVisibility::Visible,
             concealed: false,
+            remapping: false,
+            min_size: options.window_min_size,
+            transient: matches!(options.kind, WindowKind::Floating | WindowKind::Dialog),
             concealed_blocking: None,
             tiling: Tiling::default(),
             window_bounds: bounds,
@@ -970,23 +976,26 @@ impl WaylandWindowStatePtr {
         state.children.values().any(|&blocking| blocking)
     }
 
-    /// Withdraw this surface's buffer from the compositor so the window is no
-    /// longer shown on screen, or attach it again by scheduling a redraw.
-    /// Wayland has no client-side unmap for an `xdg_toplevel`; detaching the
-    /// surface's buffer is the protocol's hide: the surface stays unmapped
-    /// while its role survives, and the next buffer commit maps it again.
+    /// Unmapping discards xdg_toplevel attributes. Restore them before
+    /// requesting a fresh configure with a bufferless commit.
     pub(crate) fn set_concealed(&self, concealed: bool) -> bool {
         let mut state = self.state.borrow_mut();
+        let Some(toplevel) = state.surface_state.toplevel().cloned() else {
+            return false;
+        };
         if state.concealed == concealed {
             return true;
         }
         let surface_id = state.surface.id();
         let parent = state.parent.clone();
         if concealed {
-            state.concealed_blocking = parent.as_ref().and_then(|parent| {
-                parent.state.borrow().children.get(&surface_id).copied()
-            });
+            state.concealed_blocking = parent
+                .as_ref()
+                .and_then(|parent| parent.state.borrow().children.get(&surface_id).copied());
             state.concealed = true;
+            state.remapping = false;
+            state.in_progress_configure = None;
+            state.pending_frame_callback = None;
             state.redraw_requested = false;
             // Detach the buffer and commit: the compositor unmaps the surface
             // and stops showing its last contents.
@@ -1005,6 +1014,31 @@ impl WaylandWindowStatePtr {
         } else {
             let previous = state.concealed_blocking.take();
             state.concealed = false;
+            state.remapping = true;
+            state.resize_throttle = false;
+            state.presentation = PresentationState::Unpresented;
+            self.frame_loop.set(FrameLoop::Unconfigured);
+            toplevel.set_title(state.title.clone());
+            if let Some(id) = &state.app_id {
+                toplevel.set_app_id(id.clone());
+            }
+            if state.transient {
+                toplevel.set_parent(parent.as_ref().and_then(|p| p.toplevel()).as_ref());
+            }
+            if let Some(size) = state.min_size {
+                toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
+            }
+            if let Some(renderer) = &state.renderer {
+                let limit = renderer.max_texture_size() as i32;
+                toplevel.set_max_size(limit, limit);
+            }
+            if state.maximized {
+                toplevel.set_maximized();
+            }
+            if state.fullscreen {
+                toplevel.set_fullscreen(None);
+            }
+            state.surface.commit();
             state.redraw_requested = true;
             drop(state);
             if let (Some(previous), Some(parent)) = (previous, parent) {
@@ -1013,8 +1047,6 @@ impl WaylandWindowStatePtr {
                     *blocking = previous;
                 }
             }
-            // Next draw attaches a fresh buffer and maps the window again.
-            self.schedule_frame();
         }
         true
     }
@@ -1252,8 +1284,12 @@ impl WaylandWindowStatePtr {
                     }
                 }
             }
-            let state = self.state.borrow_mut();
+            let mut state = self.state.borrow_mut();
             state.surface_state.ack_configure(serial);
+            if state.concealed {
+                return;
+            }
+            state.remapping = false;
 
             let window_geometry = inset_by_tiling(
                 state.bounds.map_origin(|_| px(0.0)),
@@ -2111,6 +2147,9 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        if state.remapping {
+            return gpui::DrawOutcome::Deferred;
+        }
         if state.concealed {
             // Never present while withdrawn: attaching a buffer would map the
             // window again. The reveal redraw renders and presents the frame.
