@@ -133,6 +133,7 @@ pub(super) struct WaylandWindowState {
     /// buffer is detached until it is shown again.
     concealed: bool,
     remapping: bool,
+    received_configure: bool,
     min_size: Option<Size<Pixels>>,
     transient: bool,
     /// The parent's child-blocking flag before concealment, restored on reveal.
@@ -694,6 +695,7 @@ impl WaylandWindowState {
             visibility: WindowVisibility::Visible,
             concealed: false,
             remapping: false,
+            received_configure: false,
             min_size: options.window_min_size,
             transient: matches!(options.kind, WindowKind::Floating | WindowKind::Dialog),
             concealed_blocking: None,
@@ -1014,10 +1016,18 @@ impl WaylandWindowStatePtr {
         } else {
             let previous = state.concealed_blocking.take();
             state.concealed = false;
-            state.remapping = true;
+            // Weston 14 desktop-shell retains the initial configure and
+            // does not issue a new one on remap. Other compositors require
+            // a new configure before the next buffer can be attached.
+            let reuse_configure = state.globals.weston_desktop && state.received_configure;
+            state.remapping = !reuse_configure;
             state.resize_throttle = false;
             state.presentation = PresentationState::Unpresented;
-            self.frame_loop.set(FrameLoop::Unconfigured);
+            self.frame_loop.set(if reuse_configure {
+                FrameLoop::Parked
+            } else {
+                FrameLoop::Unconfigured
+            });
             toplevel.set_title(state.title.clone());
             if let Some(id) = &state.app_id {
                 toplevel.set_app_id(id.clone());
@@ -1043,6 +1053,9 @@ impl WaylandWindowStatePtr {
             state.surface.commit();
             state.redraw_requested = true;
             drop(state);
+            if reuse_configure {
+                self.schedule_frame();
+            }
             if let (Some(previous), Some(parent)) = (previous, parent) {
                 let mut parent_state = parent.state.borrow_mut();
                 if let Some(blocking) = parent_state.children.get_mut(&surface_id) {
@@ -1288,6 +1301,7 @@ impl WaylandWindowStatePtr {
             }
             let mut state = self.state.borrow_mut();
             state.surface_state.ack_configure(serial);
+            state.received_configure = true;
             if state.concealed {
                 return;
             }

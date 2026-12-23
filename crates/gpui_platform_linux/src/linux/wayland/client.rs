@@ -247,6 +247,7 @@ pub(crate) fn take_wayland_socket_from_environment() -> Option<UnixStream> {
 
 #[derive(Clone)]
 pub(crate) struct Globals {
+    pub(super) weston_desktop: bool,
     pub(super) qh: QueueHandle<WaylandClientStatePtr>,
     pub(super) activation: Option<xdg_activation_v1::XdgActivationV1>,
     pub(super) compositor: wl_compositor::WlCompositor,
@@ -286,6 +287,12 @@ impl Globals {
     ) -> anyhow::Result<Self> {
         let dialog_v = XdgWmDialogV1::interface().version;
         Ok(Globals {
+            weston_desktop: globals.contents().with_list(|list| {
+                list.iter().any(|g| g.interface == "weston_desktop_shell")
+                    && list
+                        .iter()
+                        .any(|g| g.interface == "xdg_wm_base" && g.version <= 5)
+            }),
             activation: globals.bind(&qh, 1..=1, ()).ok(),
             compositor: globals
                 .bind(

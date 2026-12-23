@@ -187,3 +187,13 @@ Validation on Linux includes the gpui_platform_linux library suite.
 ## Window content override
 
 Replace roots before first layout, suppress overlays and cancel new path prompts during application locks. Regression coverage includes first paint and synchronous registration.
+
+## Weston desktop-shell remap
+
+Weston 14.0.2 (xdg_wm_base v5) did not configure an already configured
+toplevel again after withdrawal, even with unset_maximized. Limit configure
+reuse to this desktop-shell family. Validated two hide/reveal cycles on Weston
+under Xvfb using WAYLAND_DEBUG. Both cycles detached the buffer and left the
+output, then attached a fresh non-null buffer and entered the output again.
+The first-frame override regression passed with the GPUI library suite (850
+passed), Linux platform tests (94 passed), and Windows GNU test cross-check.
