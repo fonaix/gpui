@@ -1034,6 +1034,8 @@ impl WaylandWindowStatePtr {
             }
             if state.maximized {
                 toplevel.set_maximized();
+            } else {
+                toplevel.unset_maximized();
             }
             if state.fullscreen {
                 toplevel.set_fullscreen(None);
