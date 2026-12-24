@@ -357,7 +357,10 @@ impl Application {
             // foreground turn so those callbacks can borrow App after this
             // startup borrow has been released.
             #[cfg(windows)]
-            cx.spawn(async move |cx| on_finish_launching(cx)).detach();
+            cx.spawn(async move |cx| {
+                cx.update(on_finish_launching);
+            })
+            .detach();
             #[cfg(not(windows))]
             on_finish_launching(cx);
         }));
@@ -391,7 +394,10 @@ impl Application {
             // creating the first HWND can re-enter resize, move, input and
             // frame handlers synchronously.
             #[cfg(windows)]
-            cx.spawn(async move |cx| on_finish_launching(cx)).detach();
+            cx.spawn(async move |cx| {
+                cx.update(on_finish_launching);
+            })
+            .detach();
             #[cfg(not(windows))]
             on_finish_launching(cx);
         }));
