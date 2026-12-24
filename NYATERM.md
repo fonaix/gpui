@@ -1,5 +1,14 @@
 # NyaTerm standalone GPUI fork
 
+## Windows startup App re-entry
+
+Defer the `Application::run` and `run_embedded` launch callbacks to the next
+foreground turn on Windows. Creating the first HWND can synchronously dispatch
+frame, input, resize and move callbacks while the startup callback still holds
+the app's mutable borrow, which previously left the window black and
+unresponsive. `cargo check -p gpui` passed on Linux. Native Windows validation
+on Windows 10 19041 remains required.
+
 ## Registry and texture regression coverage
 
 Restored coverage for stale HWND mappings, re-registration and destruction,

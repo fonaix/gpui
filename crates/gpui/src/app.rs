@@ -352,6 +352,13 @@ impl Application {
             cx.displays_changed();
             #[cfg(gpui_hot_reload)]
             crate::hot_reload::init(cx);
+            // Windows may synchronously dispatch messages while the first
+            // HWND is being created. Run the launch callback on the next
+            // foreground turn so those callbacks can borrow App after this
+            // startup borrow has been released.
+            #[cfg(windows)]
+            cx.spawn(async move |cx| on_finish_launching(cx)).detach();
+            #[cfg(not(windows))]
             on_finish_launching(cx);
         }));
 
@@ -380,6 +387,12 @@ impl Application {
             cx.displays_changed();
             #[cfg(gpui_hot_reload)]
             crate::hot_reload::init(cx);
+            // Keep Windows startup callbacks out of this borrow because
+            // creating the first HWND can re-enter resize, move, input and
+            // frame handlers synchronously.
+            #[cfg(windows)]
+            cx.spawn(async move |cx| on_finish_launching(cx)).detach();
+            #[cfg(not(windows))]
             on_finish_launching(cx);
         }));
         ApplicationHandle { app: self.0 }
