@@ -1,6 +1,7 @@
 use crate::util::HiLoWord;
 use anyhow::Result;
 use gpui_util::collections::FxHashMap;
+use std::cell::Cell;
 use std::rc::Rc;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::{
@@ -210,12 +211,62 @@ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
     )
 }
 
+thread_local! {
+    /// Win32 keeps a pending dead key in the thread's `ToUnicode` state, and only
+    /// `TranslateMessage` (`ToUnicode` with flags `0`) advances it. `process_key` queries with
+    /// the non-destructive `0x4` flag, so a keystroke that composes with a pending dead key
+    /// clears that state only if the message reaches `TranslateMessage`. Remember the dead key
+    /// here so the next keystroke producing text is committed by the platform instead.
+    static PENDING_DEAD_KEY: Cell<bool> = const { Cell::new(false) };
+}
+
+fn set_pending_dead_key() {
+    PENDING_DEAD_KEY.with(|pending| pending.set(true));
+}
+
+fn take_pending_dead_key() -> bool {
+    PENDING_DEAD_KEY.with(|pending| pending.replace(false))
+}
+
+/// Forget a pending dead key, e.g. when the layout or focus changes.
+pub(crate) fn reset_pending_dead_key() {
+    PENDING_DEAD_KEY.with(|pending| pending.set(false));
+}
+
+/// Consumes the thread's pending dead key without producing any text.
+///
+/// A view may consume the composed keystroke itself instead of letting the platform commit it,
+/// in which case `TranslateMessage` never runs and the dead key would otherwise compose with
+/// every following keystroke as well.
+pub(crate) fn flush_pending_dead_key() {
+    reset_pending_dead_key();
+
+    let mut keyboard_state = [0u8; 256];
+    if unsafe { GetKeyboardState(&mut keyboard_state) }.is_err() {
+        return;
+    }
+    // `ToUnicode` with flags `0` advances the keyboard state. Space is never a dead key, so it
+    // consumes the pending one instead of starting another composition.
+    let scan_code = unsafe { MapVirtualKeyW(VK_SPACE.0 as u32, MAPVK_VK_TO_VSC) };
+    let mut buffer = [0u16; 8];
+    unsafe {
+        ToUnicode(
+            VK_SPACE.0 as u32,
+            scan_code,
+            Some(&keyboard_state),
+            &mut buffer,
+            0,
+        )
+    };
+}
+
 pub(crate) fn parse_normal_key(
     vkey: VIRTUAL_KEY,
     lparam: LPARAM,
     mut modifiers: Modifiers,
+    is_key_down: bool,
 ) -> Option<(Keystroke, bool)> {
-    let (key_char, prefer_character_input) = process_key(vkey, lparam.hiword());
+    let (key_char, prefer_character_input) = process_key(vkey, lparam.hiword(), is_key_down);
 
     let key = parse_immutable(vkey).or_else(|| {
         let scan_code = lparam.hiword() & 0xFF;
@@ -232,7 +283,7 @@ pub(crate) fn parse_normal_key(
     ))
 }
 
-fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
+fn process_key(vkey: VIRTUAL_KEY, scan_code: u16, is_key_down: bool) -> (Option<String>, bool) {
     let mut keyboard_state = [0u8; 256];
     unsafe {
         if GetKeyboardState(&mut keyboard_state).is_err() {
@@ -261,6 +312,11 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
         .filter(|s| !s.is_empty() && !s.chars().next().unwrap().is_control());
 
     if result_c < 0 {
+        // A dead key: its character only exists after the platform composes it with the next
+        // keystroke, so the platform owns both keystrokes of the composition.
+        if is_key_down {
+            set_pending_dead_key();
+        }
         return (key_char, true);
     }
 
@@ -277,6 +333,13 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
 
     let has_modifiers = ctrl_down || alt_down || win_down;
     if !has_modifiers {
+        // A dead key is waiting for this keystroke. The text above already contains the
+        // composition, and only `TranslateMessage` consumes the pending dead key, so hand the
+        // keystroke to the platform instead of letting a view type the text itself; otherwise
+        // the dead key composes with every following keystroke too.
+        if is_key_down && take_pending_dead_key() {
+            return (key_char, true);
+        }
         return (key_char, false);
     }
 
@@ -501,8 +564,24 @@ const CANDIDATE_VKEYS: &[VIRTUAL_KEY] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::WindowsKeyboardMapper;
+    use super::{
+        WindowsKeyboardMapper, reset_pending_dead_key, set_pending_dead_key, take_pending_dead_key,
+    };
     use gpui::{Keystroke, Modifiers, PlatformKeyboardMapper};
+
+    #[test]
+    fn pending_dead_key_is_consumed_by_exactly_one_keystroke() {
+        reset_pending_dead_key();
+        assert!(!take_pending_dead_key());
+
+        set_pending_dead_key();
+        assert!(take_pending_dead_key());
+        assert!(!take_pending_dead_key());
+
+        set_pending_dead_key();
+        reset_pending_dead_key();
+        assert!(!take_pending_dead_key());
+    }
 
     #[test]
     fn test_keyboard_mapper() {

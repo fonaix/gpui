@@ -21,7 +21,10 @@ use windows::{
 use crate::display::WindowsDisplay;
 #[cfg(feature = "d3d11")]
 use crate::graphics::GraphicsSession;
-use crate::keyboard::{current_capslock, current_modifiers, parse_normal_key};
+use crate::keyboard::{
+    current_capslock, current_modifiers, flush_pending_dead_key, parse_normal_key,
+    reset_pending_dead_key,
+};
 #[cfg(feature = "d3d11")]
 use crate::messages::WM_GPUI_GPU_DEVICE_LOST;
 use crate::messages::{
@@ -347,6 +350,11 @@ impl WindowsWindowInner {
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
             WM_SETCURSOR => self.handle_set_cursor(handle, wparam, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
+            WM_KILLFOCUS => {
+                // A dead key waiting for its composition does not survive the focus change.
+                reset_pending_dead_key();
+                None
+            }
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
             WM_SHOWWINDOW => self.handle_window_visibility_changed(handle, wparam),
             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
@@ -592,7 +600,7 @@ impl WindowsWindowInner {
         let virtual_key = VIRTUAL_KEY(wparam.loword());
         let suppress_system_menu = matches!(virtual_key, VK_MENU | VK_LMENU | VK_RMENU | VK_F10);
 
-        let Some(input) = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
+        let Some(input) = handle_key_event(wparam, lparam, &self.state, false, |keystroke, _| {
             PlatformInput::KeyUp(KeyUpEvent { keystroke })
         }) else {
             return suppress_system_menu.then_some(0);
@@ -611,15 +619,18 @@ impl WindowsWindowInner {
     // It's a known bug that you can't trigger `ctrl-shift-0`. See:
     // https://superuser.com/questions/1455762/ctrl-shift-number-key-combination-has-stopped-working-for-a-few-numbers
     pub(crate) fn handle_keydown_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        let mut prefer_character_input = false;
         let Some(input) = handle_key_event(
             wparam,
             lparam,
             &self.state,
-            |keystroke, prefer_character_input| {
+            true,
+            |keystroke, prefers_platform_text| {
+                prefer_character_input = prefers_platform_text;
                 PlatformInput::KeyDown(KeyDownEvent {
                     keystroke,
                     is_held: lparam.0 & (0x1 << 30) > 0,
-                    prefer_character_input,
+                    prefer_character_input: prefers_platform_text,
                 })
             },
         ) else {
@@ -634,11 +645,18 @@ impl WindowsWindowInner {
 
         self.state.callbacks.input.set(Some(func));
 
+        // The view took the composition text itself, so `TranslateMessage` never runs for this
+        // keystroke. Drop the dead key state it would have consumed, or the dead key composes
+        // with every following keystroke as well.
+        if handled && prefer_character_input {
+            flush_pending_dead_key();
+        }
+
         if handled { Some(0) } else { Some(1) }
     }
 
     fn handle_keyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
-        let Some(input) = handle_key_event(wparam, lparam, &self.state, |keystroke, _| {
+        let Some(input) = handle_key_event(wparam, lparam, &self.state, false, |keystroke, _| {
             PlatformInput::KeyUp(KeyUpEvent { keystroke })
         }) else {
             return Some(1);
@@ -1733,6 +1751,8 @@ impl WindowsWindowInner {
     }
 
     fn handle_input_language_changed(&self) -> Option<isize> {
+        // Switching layouts drops any pending dead key.
+        reset_pending_dead_key();
         unsafe {
             PostMessageW(
                 Some(self.resources.platform_window_handle),
@@ -2099,6 +2119,7 @@ fn handle_key_event<F>(
     wparam: WPARAM,
     lparam: LPARAM,
     state: &WindowsWindowState,
+    is_key_down: bool,
     f: F,
 ) -> Option<PlatformInput>
 where
@@ -2139,7 +2160,7 @@ where
             }))
         }
         vkey => {
-            let keystroke = parse_normal_key(vkey, lparam, modifiers)?;
+            let keystroke = parse_normal_key(vkey, lparam, modifiers, is_key_down)?;
             Some(f(keystroke.0, keystroke.1))
         }
     }
