@@ -31,13 +31,13 @@ pub(crate) struct WindowRegistry {
 }
 
 impl WindowRegistry {
-    pub(crate) fn new(validation_number: usize, display_on: Arc<AtomicBool>) -> Rc<Self> {
+    pub(crate) fn new(validation_number: usize, presentation_enabled: Arc<AtomicBool>) -> Rc<Self> {
         Rc::new(Self {
             windows: RefCell::default(),
             vsync: Arc::new(VsyncWindows {
                 windows: RwLock::default(),
                 validation_number,
-                display_on,
+                presentation_enabled,
             }),
         })
     }
@@ -177,9 +177,8 @@ fn thread_windows() -> Option<Vec<HWND>> {
 pub(crate) struct VsyncWindows {
     windows: RwLock<SmallVec<[VsyncWindow; 4]>>,
     validation_number: usize,
-    /// Shared with the vsync worker and the renderer: while the console has no
-    /// scanout nothing may be presented, since DWM would composite it on the CPU.
-    display_on: Arc<AtomicBool>,
+    /// One combined session and power decision shared with the renderer.
+    presentation_enabled: Arc<AtomicBool>,
 }
 
 struct VsyncWindow {
@@ -227,11 +226,11 @@ impl VsyncWindows {
             return false;
         }
         let mut needs_vsync = false;
-        let display_on = self.display_on.load(Ordering::Acquire);
+        let presentation_enabled = self.presentation_enabled.load(Ordering::Acquire);
         for window in windows.iter() {
             let hwnd = window.handle.as_raw();
             let shown = is_shown_and_not_minimized(hwnd);
-            let presentable = shown && display_on && !is_cloaked(hwnd);
+            let presentable = shown && presentation_enabled && !is_cloaked(hwnd);
             let was_presentable = window.presentable.swap(presentable, Ordering::Relaxed);
             if was_presentable != presentable {
                 // SAFETY: The read lock keeps the HWND registered. The message carries no pointers.
@@ -248,7 +247,7 @@ impl VsyncWindows {
             if !presentable {
                 // Only a window that could be presented needs the compositor
                 // clock. With the console off there is nothing to wait for.
-                needs_vsync |= shown && display_on;
+                needs_vsync |= shown && presentation_enabled;
                 window.frame_signal.take();
                 continue;
             }
@@ -263,10 +262,11 @@ impl VsyncWindows {
             if let Some(signal_at) = signal_at {
                 window.frame_signal.record(signal_at, signal_source);
             }
-            // The paint that follows re-arms `frame_requested` only if GPUI asks
-            // for another frame, so an idle window lets the worker park instead
-            // of invalidating itself every vsync.
-            invalidate(hwnd).log_err();
+            // Only failed invalidations need retry. A successful paint may
+            // independently request another frame.
+            if invalidate(hwnd).log_err().is_none() {
+                window.frame_requested.store(true, Ordering::Release);
+            }
         }
         needs_vsync
     }

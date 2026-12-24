@@ -572,7 +572,7 @@ impl WindowsWindowInner {
 
     /// Asks the vsync worker to invalidate the window at the next vsync. A
     /// window that can't be presented keeps the request until it can.
-    fn request_vsync_frame(&self) {
+    pub(crate) fn request_vsync_frame(&self) {
         if !self.state.frame_requested.swap(true, Ordering::AcqRel) {
             self.wake_vsync_if_shown();
         }
@@ -590,11 +590,11 @@ impl WindowsWindowInner {
     /// has no notification for a window fully covered by other windows, so
     /// that case reports `Visible`.
     fn visibility(&self) -> WindowVisibility {
-        let display_on = match self.resources.platform.upgrade() {
-            Some(platform) => platform.display_on(),
+        let presentation_enabled = match self.resources.platform.upgrade() {
+            Some(platform) => platform.presentation_enabled(),
             None => true,
         };
-        if display_on && is_window_presentable(self.hwnd) {
+        if presentation_enabled && is_window_presentable(self.hwnd) {
             WindowVisibility::Visible
         } else {
             WindowVisibility::Hidden
@@ -603,11 +603,11 @@ impl WindowsWindowInner {
 
     /// A console with no scanout can't present anything: DWM would composite
     /// each frame on the CPU, which during S0 standby costs a core.
-    fn display_is_off(&self) -> bool {
+    fn presentation_suspended(&self) -> bool {
         self.resources
             .platform
             .upgrade()
-            .is_some_and(|platform| !platform.display_on())
+            .is_some_and(|platform| !platform.presentation_enabled())
     }
 
     fn new(context: &mut WindowCreateContext, hwnd: HWND) -> Result<Rc<Self>> {
@@ -1592,7 +1592,7 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
-        if self.display_is_off() {
+        if self.presentation_suspended() {
             // Keep the scene pending instead of submitting it: GPUI re-presents
             // it on the first frame after the display returns, and the vsync
             // thread is parked in the meantime.

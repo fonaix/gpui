@@ -204,3 +204,15 @@ Suspend the matching live AppKit session when hiding a dialog and restore
 modality on reveal. Keep the NSWindow retained across delegate callbacks.
 The aarch64-apple-darwin test cross-check, window rustfmt check and release
 notes check passed on Linux. Native AppKit interaction still needs validation.
+
+## Windows interactive presentation (#1530)
+
+On nyaterm, require both a current-session WTS lock and console off before
+suspending DwmFlush, invalidation and drawing. A remote or stale display-off
+report can outlast bootstrap. Keep presenting all interactive frames and
+queue a refresh on resume even across coalesced notifications. Retry failed
+RedrawWindow calls only. Unknown lock state allows rendering.
+
+Two policy tests passed on Linux and Windows GNU x64 all-targets cargo
+check passed including the synthetic power and WTS message test. Native
+Windows startup, RDP and S0 DWM power measurements remain outstanding.

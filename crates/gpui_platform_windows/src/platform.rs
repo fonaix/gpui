@@ -1,4 +1,5 @@
 mod power;
+mod presentation;
 
 use std::{
     cell::{Cell, RefCell},
@@ -30,6 +31,10 @@ use windows::{
             Com::*,
             Ole::*,
             Power::*,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             SystemInformation::*,
             SystemServices::{
@@ -119,11 +124,10 @@ struct WindowsPlatformState {
     vsync: RefCell<Option<Arc<VsyncWorker>>>,
     power_mode: Cell<PowerMode>,
     effective_power: RefCell<Option<(power::Registration, Task<()>)>>,
-    /// Whether the console (physical display) is scanning out. Shared with the
-    /// vsync worker, which must neither wait on `DwmFlush` nor present while the
-    /// monitor is off: DWM has no scanout then and composites every submitted
-    /// frame on the CPU.
-    display_on: Arc<AtomicBool>,
+    presentation: Cell<presentation::Presentation>,
+    // Publish both UI-thread signals in a single snapshot for the worker.
+    presentation_enabled: Arc<AtomicBool>,
+    session_notification_registered: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -153,7 +157,9 @@ impl WindowsPlatformState {
             vsync: RefCell::new(None),
             power_mode: Cell::new(PowerMode::Unknown),
             effective_power: RefCell::new(None),
-            display_on: Arc::new(AtomicBool::new(true)),
+            presentation_enabled: Arc::new(AtomicBool::new(true)),
+            presentation: Cell::default(),
+            session_notification_registered: Cell::new(false),
         })
     }
 }
@@ -321,6 +327,12 @@ impl WindowsPlatform {
             )?)
         };
 
+        // SAFETY: this platform owns the broadcast HWND until unregistration.
+        let registered = unsafe { WTSRegisterSessionNotification(handle, NOTIFY_FOR_THIS_SESSION) }
+            .log_err()
+            .is_some();
+        inner.state.session_notification_registered.set(registered);
+
         Ok(Self {
             inner,
             handle,
@@ -450,14 +462,14 @@ impl WindowsPlatform {
         let worker = Arc::new(VsyncWorker::default());
         self.inner.replace_vsync(Some(worker.clone()));
         let all_windows = self.inner.windows.vsync_windows();
-        let display_on = self.inner.state.display_on.clone();
+        let presentation_enabled = self.inner.state.presentation_enabled.clone();
 
         self.foreground_executor
             .background_executor()
             .dedicated()
             .name("VSyncProvider")
             .spawn(move |_| async move {
-                let vsync_provider = VSyncProvider::new(display_on);
+                let vsync_provider = VSyncProvider::new(presentation_enabled);
                 worker.run(
                     || vsync_provider.wait_for_vsync(),
                     device_monitor,
@@ -1235,10 +1247,30 @@ impl WindowsPlatformInner {
         }
     }
 
-    /// Whether the console is scanning out. A window can't be presented while it
-    /// isn't: DWM would composite every frame on the CPU.
-    pub(crate) fn display_on(&self) -> bool {
-        self.state.display_on.load(Ordering::Acquire)
+    fn update_presentation(&self, change: impl FnOnce(&mut presentation::Presentation)) {
+        let mut state = self.state.presentation.get();
+        change(&mut state);
+        self.state.presentation.set(state);
+        let enabled = state.enabled();
+        if self
+            .state
+            .presentation_enabled
+            .swap(enabled, Ordering::AcqRel)
+            == enabled
+        {
+            return;
+        }
+        if enabled {
+            // A quick lock/unlock can finish between worker scans. Retain a
+            // request even if the worker never observed the suspended state.
+            self.windows
+                .for_each_live_inner(|window| window.request_vsync_frame());
+        }
+        self.wake_vsync();
+    }
+
+    pub(crate) fn presentation_enabled(&self) -> bool {
+        self.state.presentation_enabled.load(Ordering::Acquire)
     }
 
     pub(crate) fn read_from_clipboard(&self) -> Option<ClipboardItem> {
@@ -1248,7 +1280,10 @@ impl WindowsPlatformInner {
 
     fn new(context: &PlatformWindowCreateContext, hwnd: HWND) -> Result<Rc<Self>> {
         let state = WindowsPlatformState::new()?;
-        let windows = WindowRegistry::new(context.validation_number, state.display_on.clone());
+        let windows = WindowRegistry::new(
+            context.validation_number,
+            state.presentation_enabled.clone(),
+        );
         Ok(Rc::new(Self {
             state,
             clipboard_image_preferences: RefCell::default(),
@@ -1358,6 +1393,14 @@ impl WindowsPlatformInner {
             #[cfg(feature = "d3d11")]
             WM_GPUI_FORCE_UPDATE_WINDOW | WM_GPUI_GPU_DEVICE_LOST => {
                 self.handle_gpui_events(msg, wparam, lparam)
+            }
+            WM_WTSSESSION_CHANGE if self.state.session_notification_registered.get() => {
+                match wparam.0 as u32 {
+                    WTS_SESSION_LOCK => self.update_presentation(|state| state.locked = true),
+                    WTS_SESSION_UNLOCK => self.update_presentation(|state| state.locked = false),
+                    _ => {}
+                }
+                Some(0)
             }
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(),
@@ -1618,12 +1661,7 @@ impl WindowsPlatformInner {
         if event == PBT_POWERSETTINGCHANGE {
             // SAFETY: Windows supplies the setting for this broadcast only.
             if let Some(display_on) = unsafe { console_display_state(lparam) } {
-                if self.state.display_on.swap(display_on, Ordering::AcqRel) != display_on {
-                    // Rescan immediately: windows stop being presentable (and the
-                    // vsync thread stops calling DwmFlush) while the console is
-                    // off, and every window is invalidated once it returns.
-                    self.wake_vsync();
-                }
+                self.update_presentation(|state| state.display_off = !display_on);
                 return Some(1);
             }
         }
@@ -1749,6 +1787,14 @@ impl Drop for WindowsPlatform {
             }
             if let Some(notification) = self.console_display_notification.borrow_mut().take() {
                 UnregisterPowerSettingNotification(notification).log_err();
+            }
+            if self
+                .inner
+                .state
+                .session_notification_registered
+                .replace(false)
+            {
+                WTSUnRegisterSessionNotification(self.handle).log_err();
             }
             DestroyWindow(self.handle)
                 .context("Destroying platform window")
@@ -2718,28 +2764,56 @@ mod tests {
             .0
         };
 
-        assert!(platform.inner.display_on());
-
-        let off = display_state(0);
-        assert_eq!(broadcast(&raw const off as isize), 1);
-        assert!(!platform.inner.display_on());
-
-        // A dimmed console still scans out.
-        let dim = display_state(2);
-        assert_eq!(broadcast(&raw const dim as isize), 1);
-        assert!(platform.inner.display_on());
-
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        };
+        let session = |event: u32| {
+            // SAFETY: the test owns this platform HWND and sends no pointers.
+            unsafe {
+                SendMessageW(
+                    platform.handle,
+                    WM_WTSSESSION_CHANGE,
+                    Some(WPARAM(event as usize)),
+                    None,
+                )
+            };
+        };
         let off = display_state(0);
         broadcast(&raw const off as isize);
-        assert!(!platform.inner.display_on());
+        assert!(platform.inner.presentation_enabled());
+        let registered = platform
+            .inner
+            .state
+            .session_notification_registered
+            .replace(false);
+        session(WTS_SESSION_LOCK);
+        assert!(platform.inner.presentation_enabled());
+        platform
+            .inner
+            .state
+            .session_notification_registered
+            .set(true);
+        assert!(worker.woken_by(|| session(WTS_SESSION_LOCK)));
+        assert!(!platform.inner.presentation_enabled());
+        assert!(!worker.woken_by(|| session(WTS_SESSION_LOCK)));
+        assert!(worker.woken_by(|| session(WTS_SESSION_UNLOCK)));
+        assert!(platform.inner.presentation_enabled());
+        session(WTS_SESSION_LOCK);
+        let dim = display_state(2);
+        broadcast(&raw const dim as isize);
+        assert!(platform.inner.presentation_enabled());
+        broadcast(&raw const off as isize);
+        assert!(!platform.inner.presentation_enabled());
         let on = display_state(1);
-        assert!(
-            worker.woken_by(|| {
-                broadcast(&raw const on as isize);
-            }),
-            "the vsync worker must rescan when the console returns"
-        );
-        assert!(platform.inner.display_on());
+        assert!(worker.woken_by(|| {
+            broadcast(&raw const on as isize);
+        }));
+        assert!(platform.inner.presentation_enabled());
+        platform
+            .inner
+            .state
+            .session_notification_registered
+            .set(registered);
     }
 
     #[test]

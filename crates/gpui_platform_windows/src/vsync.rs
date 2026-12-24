@@ -29,12 +29,12 @@ const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
 
 pub(crate) struct VSyncProvider {
     interval: Duration,
-    display_on: Arc<AtomicBool>,
+    presentation_enabled: Arc<AtomicBool>,
     f: Box<dyn Fn() -> bool>,
 }
 
 impl VSyncProvider {
-    pub(crate) fn new(display_on: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(presentation_enabled: Arc<AtomicBool>) -> Self {
         let interval = get_dwm_interval()
             .context("Failed to get DWM interval")
             .log_err()
@@ -42,16 +42,16 @@ impl VSyncProvider {
         let f = Box::new(|| unsafe { DwmFlush().is_ok() });
         Self {
             interval,
-            display_on,
+            presentation_enabled,
             f,
         }
     }
 
     pub(crate) fn wait_for_vsync(&self) -> FrameRequestSource {
-        if !self.display_on.load(Ordering::Acquire) {
+        if !self.presentation_enabled.load(Ordering::Acquire) {
             // With no scanout, DwmFlush returns immediately and still forces DWM
             // to composite a frame on the CPU. The worker parks instead: the
-            // console display-state broadcast wakes it once the display returns.
+            // display or session notification wakes it on resume.
             return FrameRequestSource::LocalSchedule;
         }
         let vsync_start = Instant::now();
@@ -155,7 +155,7 @@ mod tests {
     fn successful_compositor_wait_reports_native_callback() {
         let provider = VSyncProvider {
             interval: Duration::ZERO,
-            display_on: Arc::new(AtomicBool::new(true)),
+            presentation_enabled: Arc::new(AtomicBool::new(true)),
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 true
@@ -172,7 +172,7 @@ mod tests {
     fn failed_compositor_wait_reports_local_schedule_even_after_threshold() {
         let provider = VSyncProvider {
             interval: Duration::ZERO,
-            display_on: Arc::new(AtomicBool::new(true)),
+            presentation_enabled: Arc::new(AtomicBool::new(true)),
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 false
@@ -183,20 +183,20 @@ mod tests {
     }
 
     #[test]
-    fn a_console_that_is_off_never_waits_on_the_compositor() {
-        let display_on = Arc::new(AtomicBool::new(false));
+    fn suspended_presentation_never_waits_on_the_compositor() {
+        let presentation_enabled = Arc::new(AtomicBool::new(false));
         let provider = VSyncProvider {
             interval: Duration::ZERO,
-            display_on: display_on.clone(),
+            presentation_enabled: presentation_enabled.clone(),
             f: Box::new(|| panic!("DwmFlush must not run while the console is off")),
         };
 
         assert_eq!(provider.wait_for_vsync(), FrameRequestSource::LocalSchedule);
 
-        display_on.store(true, Ordering::Release);
+        presentation_enabled.store(true, Ordering::Release);
         let provider = VSyncProvider {
             interval: Duration::ZERO,
-            display_on,
+            presentation_enabled,
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 true
