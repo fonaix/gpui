@@ -3445,14 +3445,30 @@ extern "C" fn handle_key_event(
                     .flatten()
                     .is_some();
 
-            if should_send_key_to_ime_first(&key_down_event.keystroke, is_composing, |shortcut| {
-                main_thread_marker().is_some_and(is_ime_input_source_active)
-                    && with_input_handler(this, |handler| match shortcut {
-                        Some(key) => handler.query_prefers_ime_for_keystroke(key),
-                        None => handler.query_prefers_ime_for_printable_keys(),
-                    })
-                    .unwrap_or(false)
-            }) {
+            // A masked field refuses composition, and only an input source that
+            // actually composes can deliver text such a field never accepts. Plain
+            // layouts keep their normal path so dead keys still produce characters.
+            let accepts_ime_composition = with_input_handler(this, |input_handler| {
+                input_handler.query_accepts_ime_composition()
+            })
+            .unwrap_or(true);
+            let refuses_ime_composition = !accepts_ime_composition
+                && main_thread_marker().is_some_and(is_ime_input_source_active);
+
+            if !refuses_ime_composition
+                && should_send_key_to_ime_first(
+                    &key_down_event.keystroke,
+                    is_composing,
+                    |shortcut| {
+                        main_thread_marker().is_some_and(is_ime_input_source_active)
+                            && with_input_handler(this, |handler| match shortcut {
+                                Some(key) => handler.query_prefers_ime_for_keystroke(key),
+                                None => handler.query_prefers_ime_for_printable_keys(),
+                            })
+                            .unwrap_or(false)
+                    },
+                )
+            {
                 // If the IME calls doCommandBySelector:, that callback does the key dispatch.
                 {
                     let mut lock = window_state.as_ref().lock();
@@ -3503,6 +3519,38 @@ extern "C" fn handle_key_event(
             // Don't send key equivalents to the input handler if there are key modifiers other
             // than Function key, or macOS shortcuts like cmd-` will stop working.
             if key_equivalent && key_down_event.keystroke.modifiers != Modifiers::function() {
+                return Bool::NO;
+            }
+
+            if refuses_ime_composition {
+                // End whatever composition the input method still holds, then insert
+                // the character the key itself carries. An IME would otherwise consume
+                // the keystroke and commit text the focused field refuses.
+                unsafe {
+                    let input_context: *mut AnyObject = msg_send![this, inputContext];
+                    if !input_context.is_null()
+                        && with_input_handler(this, |input_handler| {
+                            input_handler.marked_text_range().is_some()
+                        })
+                        .unwrap_or(false)
+                    {
+                        let _: () = msg_send![input_context, discardMarkedText];
+                        with_input_handler(this, |input_handler| input_handler.unmark_text());
+                    }
+                }
+
+                if key_down_event
+                    .keystroke
+                    .modifiers
+                    .is_subset_of(&Modifiers::shift())
+                    && let Some(key_char) = key_down_event.keystroke.key_char.as_ref()
+                {
+                    with_input_handler(this, |input_handler| {
+                        input_handler.replace_text_in_range(None, key_char);
+                    });
+                    return Bool::YES;
+                }
+
                 return Bool::NO;
             }
 

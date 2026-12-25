@@ -237,6 +237,9 @@ pub(crate) struct X11ClientState {
     pub(crate) compose_state: Option<xkbc::compose::State>,
     pub(crate) pre_edit_text: Option<String>,
     pub(crate) composing: bool,
+    /// Whether key presses may be handed to the input method. A masked field
+    /// takes text but no composition, so its keys bypass the IM entirely.
+    pub(super) ime_allowed: bool,
     pub(crate) pre_key_char_down: Option<Keystroke>,
     pub(crate) cursor_handle: cursor::Handle,
     pub(crate) cursor_styles: FxHashMap<xproto::Window, CursorStyle>,
@@ -566,6 +569,7 @@ impl X11Connection {
                 pre_edit_text: None,
                 pre_key_char_down: None,
                 composing: false,
+                ime_allowed: true,
 
                 cursor_handle,
                 cursor_styles: FxHashMap::default(),
@@ -784,7 +788,17 @@ impl X11Client {
             for event in events {
                 let (filtered, callbacks) = {
                     let mut state = self.0.borrow_mut();
-                    let filtered = state.xim.filter_event(&event, Instant::now());
+                    // A masked field keeps the input method out: keys have to reach
+                    // the window as plain keys instead of becoming candidates. XIM
+                    // focus is per window, so the filter is the only place this can
+                    // be decided per element.
+                    let filtered = if state.ime_allowed
+                        || !matches!(&event, Event::KeyPress(_) | Event::KeyRelease(_))
+                    {
+                        state.xim.filter_event(&event, Instant::now())
+                    } else {
+                        Ok(false)
+                    };
                     let callbacks = std::mem::take(&mut state.xim.handler.callbacks);
                     (filtered, callbacks)
                 };
@@ -833,6 +847,24 @@ impl X11Client {
         state.xim.reset();
         drop(state);
         self.schedule_xim();
+    }
+
+    /// Tells the input method whether the focused element may compose text.
+    ///
+    /// XIM focus is per window, so this is the granularity available: while
+    /// composition is refused, key events skip filtering and reach the window as
+    /// plain keys, and anything already composed is dropped rather than committed
+    /// into a field the user cannot read back.
+    pub(crate) fn set_ime_allowed(&self, allowed: bool) {
+        {
+            let mut state = self.0.borrow_mut();
+            if state.ime_allowed == allowed {
+                return;
+            }
+            state.ime_allowed = allowed;
+        }
+        self.clear_xim_composition();
+        self.reset_ime();
     }
 
     pub(crate) fn get_window(&self, win: xproto::Window) -> Option<X11WindowStatePtr> {

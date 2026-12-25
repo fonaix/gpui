@@ -1208,8 +1208,12 @@ impl WaylandWindowStatePtr {
         let ime_enabled = if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
             let accepts_text_input = input_handler.query_accepts_text_input();
+            // A masked field still takes text but no composition: activating the
+            // text-input object there would commit characters the user cannot read
+            // back, so leave it deactivated and let keys arrive as plain input.
+            let ime_enabled = accepts_text_input && input_handler.query_accepts_ime_composition();
             self.state.borrow_mut().input_handler = Some(input_handler);
-            accepts_text_input
+            ime_enabled
         } else {
             drop(state);
             false
