@@ -1123,9 +1123,15 @@ impl WindowsWindowInner {
     }
 
     fn update_ime_enabled(&self, handle: HWND) {
-        let ime_enabled = self
-            .with_input_handler(|input_handler| input_handler.query_accepts_text_input())
-            .unwrap_or(false);
+        let (accepts_text_input, accepts_ime_composition) = self
+            .with_input_handler(|input_handler| {
+                (
+                    input_handler.query_accepts_text_input(),
+                    input_handler.query_accepts_ime_composition(),
+                )
+            })
+            .unwrap_or((false, false));
+        let ime_enabled = accepts_text_input && accepts_ime_composition;
         if ime_enabled == self.state.ime_enabled.get() {
             return;
         }
@@ -1141,7 +1147,15 @@ impl WindowsWindowInner {
                 if GetFocus() == handle
                     && let Some(ctx) = ImeContext::get(handle)
                 {
-                    ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_COMPLETE, 0)
+                    // An element that still takes text but not IME composition is a
+                    // masked field. Completing there would insert the raw composition
+                    // the user never got to read, so drop it instead.
+                    let composition_filter = if accepts_text_input {
+                        CPS_CANCEL
+                    } else {
+                        CPS_COMPLETE
+                    };
+                    ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, composition_filter, 0)
                         .ok()
                         .log_err();
                 }
