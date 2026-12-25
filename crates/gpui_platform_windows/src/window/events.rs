@@ -23,7 +23,6 @@ use crate::display::WindowsDisplay;
 use crate::graphics::GraphicsSession;
 use crate::keyboard::{
     current_capslock, current_modifiers, flush_pending_dead_key, parse_normal_key,
-    reset_pending_dead_key,
 };
 #[cfg(feature = "d3d11")]
 use crate::messages::WM_GPUI_GPU_DEVICE_LOST;
@@ -351,8 +350,9 @@ impl WindowsWindowInner {
             WM_SETCURSOR => self.handle_set_cursor(handle, wparam, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
             WM_KILLFOCUS => {
-                // A dead key waiting for its composition does not survive the focus change.
-                reset_pending_dead_key();
+                // Clear both our marker and Win32's thread-local dead-key state before another
+                // window can receive keyboard input.
+                flush_pending_dead_key();
                 None
             }
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
@@ -1751,8 +1751,8 @@ impl WindowsWindowInner {
     }
 
     fn handle_input_language_changed(&self) -> Option<isize> {
-        // Switching layouts drops any pending dead key.
-        reset_pending_dead_key();
+        // Clear both our marker and Win32's thread-local dead-key state when switching layouts.
+        flush_pending_dead_key();
         unsafe {
             PostMessageW(
                 Some(self.resources.platform_window_handle),

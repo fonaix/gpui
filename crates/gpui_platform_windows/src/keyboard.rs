@@ -331,15 +331,16 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16, is_key_down: bool) -> (Option<
     let win_down = (keyboard_state[VK_LWIN.0 as usize] & 0x80) != 0
         || (keyboard_state[VK_RWIN.0 as usize] & 0x80) != 0;
 
+    // A dead key is waiting for this keystroke. The text above already contains the composition,
+    // and only `TranslateMessage` consumes the pending dead key, so hand any text-producing
+    // keystroke to the platform instead of letting a view type the text itself. This also covers
+    // AltGr and other layouts where the composing keystroke has modifiers.
+    if is_key_down && key_char.is_some() && take_pending_dead_key() {
+        return (key_char, true);
+    }
+
     let has_modifiers = ctrl_down || alt_down || win_down;
     if !has_modifiers {
-        // A dead key is waiting for this keystroke. The text above already contains the
-        // composition, and only `TranslateMessage` consumes the pending dead key, so hand the
-        // keystroke to the platform instead of letting a view type the text itself; otherwise
-        // the dead key composes with every following keystroke too.
-        if is_key_down && take_pending_dead_key() {
-            return (key_char, true);
-        }
         return (key_char, false);
     }
 
