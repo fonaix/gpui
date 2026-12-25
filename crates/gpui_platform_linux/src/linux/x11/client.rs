@@ -786,6 +786,17 @@ impl X11Client {
             }
 
             for event in events {
+                // The gate follows the focused element, so it is decided per key
+                // event: asking when the handler was installed would answer for an
+                // element that was not focused yet and would leave the input method
+                // off everywhere afterwards.
+                if let Event::KeyPress(key) | Event::KeyRelease(key) = &event {
+                    let allowed = match self.get_window(key.event) {
+                        Some(window) => window.query_accepts_ime_composition(),
+                        None => true,
+                    };
+                    self.set_ime_allowed(allowed);
+                }
                 let (filtered, callbacks) = {
                     let mut state = self.0.borrow_mut();
                     // A masked field keeps the input method out: keys have to reach

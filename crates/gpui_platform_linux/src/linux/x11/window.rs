@@ -1090,6 +1090,25 @@ impl X11Window {
 }
 
 impl X11WindowStatePtr {
+    /// Whether the input handler installed on this window takes text but refuses
+    /// IME composition.
+    ///
+    /// The declaration follows focus, and the handler is installed before the
+    /// element is necessarily focused, so it is asked at key-event time rather
+    /// than when the handler arrives: a stale answer taken at install time would
+    /// keep the input method switched off for elements that do accept it.
+    pub(crate) fn query_accepts_ime_composition(&self) -> bool {
+        let handler = self.state.borrow_mut().input_handler.take();
+        let Some(mut handler) = handler else {
+            // Nothing can receive a commit, so the input method is not in the way.
+            return true;
+        };
+        let accepted =
+            handler.query_accepts_text_input() && handler.query_accepts_ime_composition();
+        self.state.borrow_mut().input_handler = Some(handler);
+        accepted
+    }
+
     pub(crate) fn should_close(&self) -> bool {
         let mut cb = self.callbacks.borrow_mut();
         if let Some(mut should_close) = cb.should_close.take() {
@@ -1650,11 +1669,7 @@ impl PlatformWindow for X11Window {
             .unwrap_or_default()
     }
 
-    fn set_input_handler(&mut self, mut input_handler: PlatformInputHandler) {
-        // Queried per frame, like the Wayland backend: a masked field keeps the
-        // input method out while still taking text.
-        let accepts_ime_composition = input_handler.query_accepts_text_input()
-            && input_handler.query_accepts_ime_composition();
+    fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         let mut state = self.0.state.borrow_mut();
         let changed = state.ime_focus != input_handler.focus_id();
         state.ime_focus = input_handler.focus_id();
@@ -1663,9 +1678,6 @@ impl PlatformWindow for X11Window {
         drop(state);
         if changed {
             client.input_target_changed(self.0.x_window);
-        }
-        if let Some(client) = client.get_client() {
-            client.set_ime_allowed(accepts_ime_composition);
         }
         client.request_ime_position(self.0.x_window);
     }
