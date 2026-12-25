@@ -2914,6 +2914,18 @@ impl PlatformInputHandler {
             .unwrap_or(true)
     }
 
+    /// See [`InputHandler::accepts_ime_composition`].
+    ///
+    /// Fails closed: a handler that cannot be queried is treated as wanting no
+    /// IME, so a stale session cannot commit composed text into a field that has
+    /// since given up its text input.
+    #[allow(dead_code)]
+    pub fn query_accepts_ime_composition(&mut self) -> bool {
+        self.cx
+            .update(|window, cx| self.handler.accepts_ime_composition(window, cx))
+            .unwrap_or(false)
+    }
+
     /// Checks eligibility against the current focus, including before the next frame is drawn.
     ///
     /// Unlike the legacy acceptance query, this fails closed when the window cannot
@@ -3155,6 +3167,19 @@ pub trait InputHandler: 'static {
 
     /// Returns whether this handler is accepting text input to be inserted.
     fn accepts_text_input(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
+        true
+    }
+
+    /// Returns whether the platform may run IME composition for this handler.
+    ///
+    /// Platforms use this to attach or detach the IME session independently of
+    /// [`Self::accepts_text_input`]. A handler that returns `false` keeps plain
+    /// character input (`WM_CHAR`, `insertText:`) working while staying out of
+    /// the composition path — which is what a masked field wants, since the
+    /// user cannot read back what an IME would commit into it.
+    ///
+    /// Defaults to `true`: text input generally expects an IME.
+    fn accepts_ime_composition(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
         true
     }
 
