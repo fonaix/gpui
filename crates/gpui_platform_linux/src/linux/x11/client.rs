@@ -1571,16 +1571,23 @@ impl X11Client {
                 state.modifiers,
                 key.detail.into(),
             ));
-            let result = state.xim.forward(key, Instant::now());
+            // A masked field keeps the input method out: the key is not forwarded,
+            // so nothing gets composed and nothing can be committed into a field
+            // that only draws bullets. It reaches the window as a plain key below.
+            let forwarded = if state.ime_allowed {
+                Some(state.xim.forward(key, Instant::now()))
+            } else {
+                None
+            };
             drop(state);
-            match result {
-                Ok(true) => return Some(()),
+            match forwarded {
+                Some(Ok(true)) => return Some(()),
                 // A failed send may have reached the server. Never replay it.
-                Err(()) => {
+                Some(Err(())) => {
                     self.clear_xim_composition();
                     return Some(());
                 }
-                Ok(false) => {}
+                Some(Ok(false)) | None => {}
             }
         }
         self.handle_event(event)
@@ -1591,6 +1598,12 @@ impl X11Client {
             log::error!("bug: Failed to get window for XIM commit");
             return None;
         };
+        // A masked field refuses composition, so a commit can only be stale output
+        // from an IM that was still composing when focus moved.
+        if !self.0.borrow().ime_allowed {
+            self.clear_xim_composition();
+            return Some(());
+        }
         let mut state = self.0.borrow_mut();
         state.composing = false;
         drop(state);
@@ -1600,6 +1613,12 @@ impl X11Client {
 
     fn xim_handle_preedit(&self, window: xproto::Window, text: String) -> Option<()> {
         let window = self.get_window(window)?;
+        // A masked field shows no marked text: drop the preedit and keep composing
+        // state clear so the IM cannot leave a half-composed string behind.
+        if !self.0.borrow().ime_allowed {
+            self.0.borrow_mut().composing = false;
+            return Some(());
+        }
         self.0.borrow_mut().composing = !text.is_empty();
         window.handle_ime(ImeInput::SetMarkedText(text, None));
         self.0.borrow_mut().xim.request_position();
