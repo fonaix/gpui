@@ -114,9 +114,8 @@ fn nested_rollback_preserves_outer_nodes_and_existing_focus() {
     assert!(!a11y.nodes.has_node(NodeId(3)));
     assert_eq!(a11y.nodes.focus, Some(focused));
     // A successful inner transaction is still part of an aborted outer one.
-    let committed_inner = a11y.begin_transaction();
+    let _committed_inner = a11y.begin_transaction();
     assert!(a11y.nodes.push_leaf(NodeId(4), node("committed inner")));
-    drop(committed_inner);
     a11y.end_transaction();
     a11y.rollback(outer);
     a11y.end_transaction();
@@ -160,9 +159,8 @@ fn rollback_drops_only_listeners_registered_after_the_checkpoint() {
 #[test]
 fn committing_keeps_nodes_and_inactive_checkpoint_does_not_touch_the_builder() {
     let mut a11y = a11y();
-    let checkpoint = a11y.begin_transaction();
+    let _checkpoint = a11y.begin_transaction();
     assert!(a11y.nodes.push_leaf(NodeId(1), node("committed")));
-    drop(checkpoint);
     a11y.end_transaction();
     assert_eq!(a11y.end_frame(Default::default()).nodes.len(), 2);
 

@@ -281,3 +281,18 @@ gpui_platform_linux --all-targets -- -D warnings`, and `cargo test -p
 gpui_platform_linux` on Linux x86_64. NyaTerm was launched under Xvfb and kept
 running while an Xvfb slave keyboard was disabled and re-enabled. Physical USB
 hotplug and suspend/resume validation remains required on an affected X11 host.
+
+## Test fixture compatibility (PR #5)
+
+Restore the existing Windows headless-window fixture's explicit
+`native_child_surfaces: false` and the renderer fixture's neutral BGRA video
+fields. Remove obsolete `drop` calls on accessibility checkpoints, whose
+transactions are committed explicitly by `end_transaction`. These test-only
+fixes unblock validation of the page-scroll patch without changing production
+window or renderer behavior.
+
+Validated on Linux x86_64 with Rust 1.100.0: GPUI's library suite (952 passed,
+3 ignored), Linux platform library tests (104 passed, 1 ignored), and
+`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`.
+The all-targets check includes the renderer fixture; Windows runtime validation
+remains with CI.
