@@ -325,14 +325,16 @@ impl Application {
                 cx.displays_changed();
                 #[cfg(gpui_hot_reload)]
                 crate::hot_reload::init(cx);
-                // Creating the first HWND can re-enter App through native messages.
-                #[cfg(windows)]
-                cx.spawn(async move |cx| {
-                    cx.update(on_finish_launching);
-                })
-                .detach();
-                #[cfg(not(windows))]
-                on_finish_launching(cx);
+                // Real HWND creation can re-enter App. TestPlatform::run returns
+                // immediately and must finish launch before its owner can drop.
+                if cfg!(windows) && !cx.is_test() {
+                    cx.spawn(async move |cx| {
+                        cx.update(on_finish_launching);
+                    })
+                    .detach();
+                } else {
+                    on_finish_launching(cx);
+                }
             });
         }));
         handle

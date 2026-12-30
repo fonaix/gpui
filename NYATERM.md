@@ -321,3 +321,16 @@ Allow the exact `FORMATETC.ptd` identifier in typos, retaining the Windows SDK
 field name rather than changing production COM handling. The style job reached
 this existing false positive after the page-scroll formatting fixes. Validated
 with the same typos-cli 1.40.0 and configuration used by CI.
+
+## Deterministic Windows test-platform launch (PR #5)
+
+Keep the real Windows launch callback deferred for HWND reentrancy, but invoke
+it synchronously on `TestPlatform`, selected with `App::is_test()`. The test
+platform's run loop returns immediately; a queued launch otherwise outlives
+its application handle and fails ownership, launch and focus tests. The
+Windows CI exposed these failures only after its old constructors compiled.
+
+Validated with the full Linux GPUI library suite (952 passed, 3 ignored),
+workspace all-targets/all-features Clippy, and Windows GNU all-targets
+`gpui_platform_windows` checking with D3D11. Windows CI reruns the original
+failing ownership and launch tests after publication.
