@@ -343,3 +343,15 @@ renderer is D3D11. The test remains runnable explicitly on a Windows machine
 with that adapter; its assertions and Linux coverage are unchanged.
 The native CI failure was `No usable headless GPU adapter found`; all-targets
 Clippy and the Windows GNU check pass after declaring the prerequisite.
+
+## Respect minimized first-show requests (PR #5)
+
+Use the launcher's first-show request before correcting a requested maximized
+restore state. Sending `SW_SHOWMAXIMIZED` immediately discarded minimized
+launch intent. The existing isolated-desktop startup matrix reproduced that
+regression in Windows CI; retain all of its minimized/maximized/inactive
+assertions. Real launch callbacks remain deferred.
+
+Validated with Windows GNU all-targets D3D11 checking, full Linux GPUI tests
+and workspace Clippy. The existing native Windows startup matrix is rerun in
+CI after pushing; a release-note fragment records the visible correction.
