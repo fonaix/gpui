@@ -8,6 +8,10 @@ use gpui::{
 use crate::wgpu_renderer::WgpuHeadlessRenderer;
 
 #[test]
+#[cfg_attr(
+    target_os = "windows",
+    ignore = "requires a wgpu headless adapter; Windows hosted CI uses D3D11"
+)]
 fn pending_dirty_regions_preserve_order_and_untouched_pixels() -> anyhow::Result<()> {
     let mut renderer = WgpuHeadlessRenderer::new()?;
     let atlas = renderer.sprite_atlas();

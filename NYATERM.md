@@ -334,3 +334,12 @@ Validated with the full Linux GPUI library suite (952 passed, 3 ignored),
 workspace all-targets/all-features Clippy, and Windows GNU all-targets
 `gpui_platform_windows` checking with D3D11. Windows CI reruns the original
 failing ownership and launch tests after publication.
+
+## Windows wgpu test prerequisite (PR #5)
+
+Mark the dirty-region GPU readback test explicitly ignored on Windows, where
+the hosted CI image has no usable wgpu headless adapter and the native
+renderer is D3D11. The test remains runnable explicitly on a Windows machine
+with that adapter; its assertions and Linux coverage are unchanged.
+The native CI failure was `No usable headless GPU adapter found`; all-targets
+Clippy and the Windows GNU check pass after declaring the prerequisite.
