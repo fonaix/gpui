@@ -7,10 +7,10 @@ use crate::{
     FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId,
     IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId,
     ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement,
-    PinchEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Size, Style,
-    StyleRefinement, Styled, TooltipId, Visibility, Window, WindowControlArea, element::ElementBox,
-    geometry::PrecisePixels, point, size, window::ElementMouseListener,
+    MouseMoveEvent, MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, PageScrollSettings,
+    ParentElement, PinchEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Size,
+    Style, StyleRefinement, Styled, TooltipId, Visibility, Window, WindowControlArea,
+    element::ElementBox, geometry::PrecisePixels, point, size, window::ElementMouseListener,
 };
 use gpui_util::{ResultExt, collections::FxHashMap};
 use refineable::Refineable;
@@ -3171,7 +3171,12 @@ impl Interactivity {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
-                    let mut delta = event.delta.pixel_delta(line_height, viewport_size);
+                    let overlap_lines = PageScrollSettings::overlap_lines(cx);
+                    let mut delta = event.delta.pixel_delta_with_page_overlap(
+                        line_height,
+                        viewport_size,
+                        overlap_lines,
+                    );
 
                     if restrict_scroll_to_axis
                         && event.delta.precise()
@@ -3185,9 +3190,10 @@ impl Interactivity {
                     // Input redirected to the other axis moves by that axis's page size,
                     // e.g. a vertical page over a horizontal strip.
                     let redirected_delta = match event.delta {
-                        ScrollDelta::Pages(_) => event.delta.pixel_delta(
+                        ScrollDelta::Pages(_) => event.delta.pixel_delta_with_page_overlap(
                             line_height,
                             size(viewport_size.height, viewport_size.width),
+                            overlap_lines,
                         ),
                         ScrollDelta::Pixels(_) | ScrollDelta::Lines(_) => delta,
                     };
@@ -6425,6 +6431,9 @@ mod tests {
 
     #[gpui::test]
     fn scroll_routes_input_to_enabled_axes(cx: &mut TestAppContext) {
+        cx.set_global(PageScrollSettings {
+            page_scroll_overlap_lines: 0,
+        });
         let mut check = |build, cases: &[(ScrollDelta, Point<f32>)]| {
             let (_, ref mut cx) = cx.add_window_view(|_, _| ScrollViewport { build });
             let mut origin = cx.debug_bounds("content").unwrap().origin;
@@ -6537,6 +6546,12 @@ mod tests {
             build: fn() -> Stateful<Div>,
         }
 
+        // The redirection itself is what this test covers; page overlap is
+        // exercised by `page_scroll_tests`.
+        cx.set_global(PageScrollSettings {
+            page_scroll_overlap_lines: 0,
+        });
+
         impl Render for Viewport {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 (self.build)().child(
@@ -6564,6 +6579,66 @@ mod tests {
             let before = cx.debug_bounds("content").unwrap().origin;
             let after = scroll_content(cx, delta, TouchPhase::Moved);
             assert_eq!(after - before, expected.map(px), "input: {delta:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn page_scroll_overlap_changes_at_runtime_on_the_scrolled_axis(cx: &mut TestAppContext) {
+        struct Viewport {
+            horizontal: bool,
+        }
+        impl Render for Viewport {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let viewport = if self.horizontal {
+                    div()
+                        .id("overlap-x")
+                        .w(px(300.))
+                        .h(px(30.))
+                        .overflow_x_scroll()
+                } else {
+                    div()
+                        .id("overlap-y")
+                        .w(px(30.))
+                        .h(px(300.))
+                        .overflow_y_scroll()
+                };
+                viewport.line_height(px(20.)).child(
+                    div()
+                        .flex_none()
+                        .size(px(2000.))
+                        .debug_selector(|| "content".into()),
+                )
+            }
+        }
+        for horizontal in [false, true] {
+            for redirected in [false, true] {
+                cx.set_global(PageScrollSettings::default());
+                let (_, ref mut view) = cx.add_window_view(|_, _| Viewport { horizontal });
+                for (overlap, expected) in [(3, 240.), (0, 300.), (2, 260.), (8, 150.)] {
+                    view.update(|_, cx| {
+                        cx.set_global(PageScrollSettings {
+                            page_scroll_overlap_lines: overlap,
+                        })
+                    });
+                    let before = view.debug_bounds("content").unwrap().origin;
+                    let delta = if horizontal != redirected {
+                        ScrollDelta::Pages(point(-1., 0.))
+                    } else {
+                        ScrollDelta::Pages(point(0., -1.))
+                    };
+                    let after = scroll_content(view, delta, TouchPhase::Moved);
+                    let expected = if horizontal {
+                        point(px(-expected), px(0.))
+                    } else {
+                        point(px(0.), px(-expected))
+                    };
+                    assert_eq!(
+                        after - before,
+                        expected,
+                        "overlap: {overlap}, redirected: {redirected}"
+                    );
+                }
+            }
         }
     }
 

@@ -236,13 +236,13 @@ pub use virtual_file::{
 pub use window::NativeOverlayInput;
 
 pub use interactive::{
-    BackGestureEvent, BackGesturePhase, ClickEvent, ExternalDragPayload, ExternalPaths,
-    FileDragPaths, FileDropEvent, GestureEvent, InputEvent, KeyDownEvent, KeyEvent, KeyUpEvent,
-    KeyboardButton, KeyboardClickEvent, LongPressEvent, ModifiersChangedEvent, MouseButton,
-    MouseClickEvent, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent,
-    MousePressureEvent, MouseUpEvent, NavigationDirection, PinchEvent, PlatformInput,
-    PressureStage, ScrollDelta, ScrollEvent, ScrollSource, TouchClickEvent, TouchDragEvent,
-    TouchEvent, TouchId, TouchPhase,
+    BackGestureEvent, BackGesturePhase, ClickEvent, DEFAULT_PAGE_SCROLL_OVERLAP_LINES,
+    ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent, GestureEvent, InputEvent,
+    KeyDownEvent, KeyEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent, LongPressEvent,
+    ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseEvent,
+    MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent, NavigationDirection,
+    PageScrollSettings, PinchEvent, PlatformInput, PressureStage, ScrollDelta, ScrollEvent,
+    ScrollSource, TouchClickEvent, TouchDragEvent, TouchEvent, TouchId, TouchPhase,
 };
 pub use keymap::{
     BindingIndex, ContextEntry, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex,

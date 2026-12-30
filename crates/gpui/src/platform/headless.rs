@@ -511,6 +511,8 @@ mod tests {
                 window_min_size: None,
                 app_id: None,
                 icon: None,
+                #[cfg(target_os = "windows")]
+                native_child_surfaces: false,
                 #[cfg(target_os = "macos")]
                 tabbing_identifier: None,
                 #[cfg(target_os = "macos")]

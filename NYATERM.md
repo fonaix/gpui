@@ -281,3 +281,77 @@ gpui_platform_linux --all-targets -- -D warnings`, and `cargo test -p
 gpui_platform_linux` on Linux x86_64. NyaTerm was launched under Xvfb and kept
 running while an Xvfb slave keyboard was disabled and re-enabled. Physical USB
 hotplug and suspend/resume validation remains required on an affected X11 host.
+
+## Test fixture compatibility (PR #5)
+
+Restore the existing Windows headless-window fixture's explicit
+`native_child_surfaces: false` and the renderer fixture's neutral BGRA video
+fields. Remove obsolete `drop` calls on accessibility checkpoints, whose
+transactions are committed explicitly by `end_transaction`. These test-only
+fixes unblock validation of the page-scroll patch without changing production
+window or renderer behavior.
+
+Validated on Linux x86_64 with Rust 1.100.0: GPUI's library suite (952 passed,
+3 ignored), Linux platform library tests (104 passed, 1 ignored), and
+`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`.
+The all-targets check includes the renderer fixture; Windows runtime validation
+remains with CI.
+
+## Configurable page-scroll overlap (PR #5, NyaTerm #1695)
+
+On top of `29c2a6fd`, expose `PageScrollSettings` and convert page-sized
+wheel deltas using the viewport minus a configurable overlap. Divs, uniform
+lists, variable lists and axis-redirection use the same conversion. The
+default keeps three text lines; zero preserves exact-viewport scrolling,
+and non-page deltas retain their existing behavior. Kit consumers are
+adapted separately in nyakang/gpui-kit#3.
+
+Validated on Linux x86_64, Rust 1.100.0: 952 GPUI library tests passed
+(3 ignored), 104 Linux platform tests passed (1 ignored), formatting,
+release-note validation and workspace all-targets/all-features Clippy passed.
+The old axis-routing regression was reproduced at 50px versus its stale
+100px expectation. The new real-event test covers runtime changes, both axes
+and redirection; disabling the overlap conversion makes it fail.
+Windows one-screen wheel interaction and macOS runtime checks remain for CI
+and affected-platform smoke tests.
+
+## Windows SDK identifier in style checks (PR #5)
+
+Allow the exact `FORMATETC.ptd` identifier in typos, retaining the Windows SDK
+field name rather than changing production COM handling. The style job reached
+this existing false positive after the page-scroll formatting fixes. Validated
+with the same typos-cli 1.40.0 and configuration used by CI.
+
+## Deterministic Windows test-platform launch (PR #5)
+
+Keep the real Windows launch callback deferred for HWND reentrancy, but invoke
+it synchronously on `TestPlatform`, selected with `App::is_test()`. The test
+platform's run loop returns immediately; a queued launch otherwise outlives
+its application handle and fails ownership, launch and focus tests. The
+Windows CI exposed these failures only after its old constructors compiled.
+
+Validated with the full Linux GPUI library suite (952 passed, 3 ignored),
+workspace all-targets/all-features Clippy, and Windows GNU all-targets
+`gpui_platform_windows` checking with D3D11. Windows CI reruns the original
+failing ownership and launch tests after publication.
+
+## Windows wgpu test prerequisite (PR #5)
+
+Mark the dirty-region GPU readback test explicitly ignored on Windows, where
+the hosted CI image has no usable wgpu headless adapter and the native
+renderer is D3D11. The test remains runnable explicitly on a Windows machine
+with that adapter; its assertions and Linux coverage are unchanged.
+The native CI failure was `No usable headless GPU adapter found`; all-targets
+Clippy and the Windows GNU check pass after declaring the prerequisite.
+
+## Respect minimized first-show requests (PR #5)
+
+Use the launcher's first-show request before correcting a requested maximized
+restore state. Sending `SW_SHOWMAXIMIZED` immediately discarded minimized
+launch intent. The existing isolated-desktop startup matrix reproduced that
+regression in Windows CI; retain all of its minimized/maximized/inactive
+assertions. Real launch callbacks remain deferred.
+
+Validated with Windows GNU all-targets D3D11 checking, full Linux GPUI tests
+and workspace Clippy. The existing native Windows startup matrix is rerun in
+CI after pushing; a release-note fragment records the visible correction.
