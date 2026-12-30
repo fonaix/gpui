@@ -296,3 +296,21 @@ Validated on Linux x86_64 with Rust 1.100.0: GPUI's library suite (952 passed,
 `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`.
 The all-targets check includes the renderer fixture; Windows runtime validation
 remains with CI.
+
+## Configurable page-scroll overlap (PR #5, NyaTerm #1695)
+
+On top of `29c2a6fd`, expose `PageScrollSettings` and convert page-sized
+wheel deltas using the viewport minus a configurable overlap. Divs, uniform
+lists, variable lists and axis-redirection use the same conversion. The
+default keeps three text lines; zero preserves exact-viewport scrolling,
+and non-page deltas retain their existing behavior. Kit consumers are
+adapted separately in nyakang/gpui-kit#3.
+
+Validated on Linux x86_64, Rust 1.100.0: 952 GPUI library tests passed
+(3 ignored), 104 Linux platform tests passed (1 ignored), formatting,
+release-note validation and workspace all-targets/all-features Clippy passed.
+The old axis-routing regression was reproduced at 50px versus its stale
+100px expectation. The new real-event test covers runtime changes, both axes
+and redirection; disabling the overlap conversion makes it fail.
+Windows one-screen wheel interaction and macOS runtime checks remain for CI
+and affected-platform smoke tests.

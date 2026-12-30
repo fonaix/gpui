@@ -1298,8 +1298,8 @@ mod test {
 
 #[cfg(test)]
 mod page_scroll_tests {
-    use super::*;
-    use crate::{px, size};
+    use super::{DEFAULT_PAGE_SCROLL_OVERLAP_LINES, PageScrollSettings, ScrollDelta};
+    use crate::{point, px, size};
 
     fn page_delta(pages: f32) -> ScrollDelta {
         ScrollDelta::Pages(point(pages, pages))
@@ -1325,11 +1325,15 @@ mod page_scroll_tests {
         let viewport = size(px(400.), px(400.));
 
         assert_eq!(
-            page_delta(0.5).pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            page_delta(0.5)
+                .pixel_delta_with_page_overlap(px(16.), viewport, 3)
+                .y,
             px(176.)
         );
         assert_eq!(
-            page_delta(-1.).pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            page_delta(-1.)
+                .pixel_delta_with_page_overlap(px(16.), viewport, 3)
+                .y,
             px(-352.)
         );
     }
@@ -1341,7 +1345,9 @@ mod page_scroll_tests {
         // 3 lines = 48px is more than half the 40px viewport, so the overlap is
         // capped at 20px and the page still moves.
         assert_eq!(
-            page_delta(1.).pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            page_delta(1.)
+                .pixel_delta_with_page_overlap(px(16.), viewport, 3)
+                .y,
             px(20.)
         );
 
@@ -1374,6 +1380,9 @@ mod page_scroll_tests {
     fn page_scroll_settings_default_matches_exposed_default() {
         let settings = PageScrollSettings::default();
 
-        assert_eq!(settings.page_scroll_overlap_lines, DEFAULT_PAGE_SCROLL_OVERLAP_LINES);
+        assert_eq!(
+            settings.page_scroll_overlap_lines,
+            DEFAULT_PAGE_SCROLL_OVERLAP_LINES
+        );
     }
 }
