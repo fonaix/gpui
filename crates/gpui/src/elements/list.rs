@@ -11,7 +11,7 @@ use crate::{
     Along as _, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, DispatchPhase, Edges,
     Element, EntityId, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
     Overflow, Pixels, Point, ScrollEvent, Size, Style, StyleRefinement, Styled, Window, point, px,
-    size,
+    size, PageScrollSettings,
 };
 use refineable::Refineable as _;
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
@@ -1672,7 +1672,14 @@ impl Element for List {
                 list_state.0.borrow_mut().scroll(
                     &mut scroll_top,
                     height,
-                    event.delta.pixel_delta(px(20.), viewport_size).y,
+                    event
+                        .delta
+                        .pixel_delta_with_page_overlap(
+                            px(20.),
+                            viewport_size,
+                            PageScrollSettings::overlap_lines(cx),
+                        )
+                        .y,
                     current_view,
                     window,
                     cx,

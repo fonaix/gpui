@@ -1,5 +1,6 @@
 use crate::{
-    Bounds, Capslock, Instant, Keystroke, Modifiers, Pixels, Point, Size, point, seal::Sealed,
+    App, Bounds, Capslock, Global, Instant, Keystroke, Modifiers, Pixels, Point, Size, point,
+    seal::Sealed,
 };
 use smallvec::SmallVec;
 use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
@@ -758,6 +759,53 @@ impl Deref for PinchEvent {
     }
 }
 
+/// Lines kept visible between two consecutive pages when a wheel moves one
+/// viewport, so reading is not interrupted at the page boundary.
+pub const DEFAULT_PAGE_SCROLL_OVERLAP_LINES: u32 = 3;
+
+/// Wheel settings for page-sized scrolls, i.e. "one screen at a time" on
+/// Windows.
+///
+/// Scroll containers read this from GPUI's global state, so applications can
+/// make the overlap configurable at runtime. When the global is absent, scroll
+/// areas fall back to [`DEFAULT_PAGE_SCROLL_OVERLAP_LINES`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageScrollSettings {
+    /// Lines kept visible between two consecutive pages. `0` scrolls exactly one
+    /// viewport, so consecutive pages share no line.
+    pub page_scroll_overlap_lines: u32,
+}
+
+impl PageScrollSettings {
+    /// Overlap to keep between pages, falling back to the default when the
+    /// application stores no [`PageScrollSettings`] global.
+    pub fn overlap_lines(cx: &App) -> u32 {
+        cx.try_global::<PageScrollSettings>()
+            .copied()
+            .unwrap_or_default()
+            .page_scroll_overlap_lines
+    }
+}
+
+impl Default for PageScrollSettings {
+    fn default() -> Self {
+        Self {
+            page_scroll_overlap_lines: DEFAULT_PAGE_SCROLL_OVERLAP_LINES,
+        }
+    }
+}
+
+impl Global for PageScrollSettings {}
+
+fn page_step(extent: Pixels, line_height: Pixels, overlap_lines: u32, pages: f32) -> Pixels {
+    if overlap_lines == 0 || !pages.is_finite() {
+        return extent * pages;
+    }
+
+    let overlap = (line_height * overlap_lines as f32).min(extent * 0.5);
+    (extent - overlap).max(line_height) * pages
+}
+
 impl ScrollDelta {
     /// Returns true if this is a precise scroll delta in pixels.
     pub fn precise(&self) -> bool {
@@ -779,6 +827,30 @@ impl ScrollDelta {
                 viewport_size.height * delta.y,
             ),
         }
+    }
+
+    /// Converts this scroll event into exact pixels for a scroll area with a
+    /// viewport, keeping `overlap_lines` lines visible between consecutive
+    /// pages.
+    ///
+    /// Page deltas cover the viewport minus the overlap, so scrolling one page
+    /// leaves a few lines of the previous page on screen. The overlap is capped
+    /// at half the viewport and the step never shrinks below one line, so a panel
+    /// smaller than the overlap still moves instead of stalling.
+    pub fn pixel_delta_with_page_overlap(
+        &self,
+        line_height: Pixels,
+        viewport_size: Size<Pixels>,
+        overlap_lines: u32,
+    ) -> Point<Pixels> {
+        let ScrollDelta::Pages(delta) = self else {
+            return self.pixel_delta(line_height, viewport_size);
+        };
+
+        point(
+            page_step(viewport_size.width, line_height, overlap_lines, delta.x),
+            page_step(viewport_size.height, line_height, overlap_lines, delta.y),
+        )
     }
 
     /// Adds same-sign deltas per axis, keeping only the newer value on a sign change.
@@ -1221,5 +1293,87 @@ mod test {
         cx.simulate_modifiers_change(Modifiers::shift());
         cx.simulate_modifiers_change(Modifiers::none());
         assert!(test_view.read_with(cx, |test_view, _| test_view.saw_action));
+    }
+}
+
+#[cfg(test)]
+mod page_scroll_tests {
+    use super::*;
+    use crate::{px, size};
+
+    fn page_delta(pages: f32) -> ScrollDelta {
+        ScrollDelta::Pages(point(pages, pages))
+    }
+
+    #[test]
+    fn page_delta_keeps_overlap_lines_on_screen() {
+        let delta = page_delta(1.);
+        let viewport = size(px(400.), px(400.));
+
+        assert_eq!(
+            delta.pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            px(352.)
+        );
+        assert_eq!(
+            delta.pixel_delta_with_page_overlap(px(16.), viewport, 0).y,
+            px(400.)
+        );
+    }
+
+    #[test]
+    fn page_delta_scales_with_fractional_notches() {
+        let viewport = size(px(400.), px(400.));
+
+        assert_eq!(
+            page_delta(0.5).pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            px(176.)
+        );
+        assert_eq!(
+            page_delta(-1.).pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            px(-352.)
+        );
+    }
+
+    #[test]
+    fn page_delta_overlap_fits_inside_small_viewports() {
+        let viewport = size(px(40.), px(40.));
+
+        // 3 lines = 48px is more than half the 40px viewport, so the overlap is
+        // capped at 20px and the page still moves.
+        assert_eq!(
+            page_delta(1.).pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            px(20.)
+        );
+
+        // Ask for an absurd overlap: still capped, never zero.
+        assert_eq!(
+            page_delta(1.)
+                .pixel_delta_with_page_overlap(px(16.), viewport, 999)
+                .y,
+            px(20.)
+        );
+    }
+
+    #[test]
+    fn non_page_deltas_ignore_the_overlap() {
+        let viewport = size(px(400.), px(400.));
+        let lines = ScrollDelta::Lines(point(0., 3.));
+        let pixels = ScrollDelta::Pixels(point(px(0.), px(48.)));
+
+        assert_eq!(
+            lines.pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            px(48.)
+        );
+        assert_eq!(
+            pixels.pixel_delta_with_page_overlap(px(16.), viewport, 3).y,
+            px(48.)
+        );
+    }
+
+    #[test]
+    fn page_scroll_settings_default_matches_exposed_default() {
+        let settings = PageScrollSettings::default();
+
+        assert_eq!(settings.page_scroll_overlap_lines, DEFAULT_PAGE_SCROLL_OVERLAP_LINES);
     }
 }
