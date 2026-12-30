@@ -9,3 +9,7 @@ extend-ignore-re = ["PNG", "cl\\[ist]", "\"ba\"", "doas", "protols", "requestor"
 "flate" = "flate"
 "OIF" = "OIF"
 "writeable" = "writeable"
+
+[default.extend-identifiers]
+# FORMATETC's Windows SDK target-device pointer field.
+ptd = "ptd"

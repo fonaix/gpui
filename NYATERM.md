@@ -314,3 +314,10 @@ The old axis-routing regression was reproduced at 50px versus its stale
 and redirection; disabling the overlap conversion makes it fail.
 Windows one-screen wheel interaction and macOS runtime checks remain for CI
 and affected-platform smoke tests.
+
+## Windows SDK identifier in style checks (PR #5)
+
+Allow the exact `FORMATETC.ptd` identifier in typos, retaining the Windows SDK
+field name rather than changing production COM handling. The style job reached
+this existing false positive after the page-scroll formatting fixes. Validated
+with the same typos-cli 1.40.0 and configuration used by CI.
