@@ -34,7 +34,7 @@ use crate::system_settings::WheelScrollAmount;
 use crate::util::{HiLoWord, logical_point};
 use crate::window::{
     CaptionButton, CaptionButtonPress, WindowsWindowInner, WindowsWindowState,
-    is_window_presentable,
+    is_resize_border_hit, is_window_presentable,
 };
 use gpui::*;
 
@@ -1620,6 +1620,14 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> Option<isize> {
         self.state.pending_caption_cancel.set(None);
+        // A press on a sizing border is not a client press: `DefWindowProc`
+        // starts the interactive resize loop, takes the capture and consumes the
+        // release. Forwarding it to GPUI would arm a click or a drag candidate
+        // that no mouse-up can ever clear, so only caption buttons -- which the
+        // app may draw itself and take over -- are handed to the client.
+        if is_resize_border_hit(wparam.0 as u32) {
+            return None;
+        }
         // Only app-drawn caption buttons are ours to end. With the OS title bar
         // `DefWindowProc` owns the press, its capture and the action.
         let captured = if button == MouseButton::Left

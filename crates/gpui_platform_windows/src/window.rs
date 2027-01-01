@@ -2098,6 +2098,18 @@ impl CaptionButton {
     }
 }
 
+/// Non-client hits that belong to the system's window sizing borders.
+///
+/// `DefWindowProc` enters its own sizing loop for these, captures the mouse and
+/// consumes the release, so a synthetic client press dispatched on the way in
+/// could never be ended by a matching mouse-up.
+fn is_resize_border_hit(hit: u32) -> bool {
+    matches!(
+        hit,
+        HTLEFT | HTRIGHT | HTTOP | HTTOPLEFT | HTTOPRIGHT | HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT
+    )
+}
+
 /// Tracks capture separately from permission to perform the caption action.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum CaptionButtonPress {
@@ -2724,7 +2736,9 @@ mod tests {
     #[cfg(feature = "d3d11")]
     mod startup;
 
-    use super::{CaptionButton, ClickState, WindowBorderOffset, system_backdrop};
+    use super::{
+        CaptionButton, ClickState, WindowBorderOffset, is_resize_border_hit, system_backdrop,
+    };
     use anyhow::Context as _;
     use gpui::{Bounds, DevicePixels, MouseButton, point, px, size};
     use std::{cell::Cell, time::Duration};
@@ -3908,6 +3922,43 @@ mod tests {
             CaptionButton::from_hit(HTMAXBUTTON),
             Some(CaptionButton::Maximize)
         );
+    }
+
+    #[test]
+    fn sizing_borders_are_left_to_the_system() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTNOWHERE, HTRIGHT, HTTOP,
+            HTTOPLEFT, HTTOPRIGHT,
+        };
+
+        // `DefWindowProc` owns every resize border press: it starts the sizing
+        // loop, captures the mouse and consumes the release, so none of them may
+        // be handed to the client as a press.
+        for edge in [
+            HTLEFT,
+            HTRIGHT,
+            HTTOP,
+            HTTOPLEFT,
+            HTTOPRIGHT,
+            HTBOTTOM,
+            HTBOTTOMLEFT,
+            HTBOTTOMRIGHT,
+        ] {
+            assert!(is_resize_border_hit(edge), "{edge} is a sizing border");
+        }
+        for other in [
+            HTNOWHERE,
+            HTCLIENT,
+            HTCAPTION,
+            HTMINBUTTON,
+            HTMAXBUTTON,
+            HTCLOSE,
+        ] {
+            assert!(
+                !is_resize_border_hit(other),
+                "{other} is not a sizing border"
+            );
+        }
     }
 
     #[test]
