@@ -11707,6 +11707,59 @@ mod tests {
         assert_eq!(drops.borrow().as_slice(), ["typed-payload"]);
     }
 
+    struct HeldButtonDragView;
+
+    impl Render for HeldButtonDragView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("held-button-drag")
+                .size_full()
+                .on_drag(1_u32, |_, _, _, cx| cx.new(|_| Empty))
+        }
+    }
+
+    #[gpui::test]
+    fn a_press_without_a_held_button_does_not_start_a_drag(cx: &mut TestAppContext) {
+        let window: AnyWindowHandle = cx.add_window(|_, _| HeldButtonDragView).into();
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let mouse_down = MouseDownEvent {
+                position: point(px(10.), px(10.)),
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(mouse_down.clone().to_platform_input(), cx);
+            // The matching release never arrived (a native resize or move loop
+            // consumes it), so this move reports no pressed button. The recorded
+            // press must not turn it into a drag.
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(60.), px(60.)),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert!(!cx.has_active_drag());
+
+            window.dispatch_event(mouse_down.to_platform_input(), cx);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(60.), px(60.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert!(cx.has_active_drag());
+        })
+        .unwrap();
+    }
+
     struct Drag {
         window: AnyWindowHandle,
         observed_drag_moves: Rc<RefCell<Vec<Point<Pixels>>>>,

@@ -2770,6 +2770,19 @@ impl Interactivity {
                         }
 
                         let mut pending_mouse_down = pending_mouse_down.borrow_mut();
+                        // A release can go missing: the Windows interactive
+                        // resize/move loop and native menu tracking consume it,
+                        // and capture can be taken by another window. A press
+                        // recorded that way must not turn an ordinary pointer
+                        // move into a drag, so require the original button to
+                        // still be physically held.
+                        if pending_mouse_down.is_some()
+                            && event.pressed_button != Some(MouseButton::Left)
+                        {
+                            pending_mouse_down.take();
+                            window.refresh();
+                            return;
+                        }
                         if let Some(mouse_down) = pending_mouse_down.clone()
                             && !cx.has_active_drag()
                             && (event.position - mouse_down.position).magnitude() > DRAG_THRESHOLD
